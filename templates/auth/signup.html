@@ -9,6 +9,14 @@
     <input class="form-control" id="shop_name" name="shop_name" required maxlength="160" value="{{ form.shop_name }}">
   </div>
   <div class="mb-3">
+    <label class="form-label" for="shop_type">Shop type</label>
+    <select class="form-select" id="shop_type" name="shop_type" required>
+      {% for code, label in shop_types %}
+      <option value="{{ code }}" {% if form.shop_type == code %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="mb-3">
     <label class="form-label" for="plan_id">Plan</label>
     <select class="form-select" id="plan_id" name="plan_id" required>
       {% for plan in plans %}

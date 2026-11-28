@@ -5,7 +5,7 @@
 <div class="page-header">
   <div>
     <h1>{{ shop.name }}</h1>
-    <p>Shop code <code>{{ shop.shop_code }}</code> · tenant {{ shop.id }}</p>
+    <p>Shop code <code>{{ shop.shop_code }}</code> · {{ shop_type_label(shop.shop_type) }} · tenant {{ shop.id }}</p>
   </div>
   <form method="post" action="{{ url_for('platform.shop_status', id=shop.id) }}">
     {{ csrf_input() }}
@@ -26,6 +26,17 @@
       <div class="card-body">
         <div class="fs-6">{% if shop.status == 'active' %}Active{% else %}Suspended{% endif %}</div>
         <div class="text-muted small mt-1">{% if shop.status == 'active' %}ERP login allowed{% else %}Shop login blocked{% endif %}</div>
+        <form method="post" action="{{ url_for('platform.shop_type', id=shop.id) }}" class="mt-3">
+          {{ csrf_input() }}
+          <label class="form-label" for="shop_type">Shop type</label>
+          <select class="form-select" id="shop_type" name="shop_type">
+            {% for code, label in shop_types %}
+            <option value="{{ code }}" {% if shop.shop_type == code %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <p class="form-text">Medicine shops require batch and expiry on purchase lines.</p>
+          <button class="btn btn-outline-primary btn-sm" type="submit">Save type</button>
+        </form>
       </div>
     </div>
   </div>

@@ -1,4 +1,6 @@
 from db import get_db_connection
+from utils.shop_type import DEFAULT as DEFAULT_SHOP_TYPE
+from utils.shop_type import normalize as normalize_shop_type
 
 
 def _has_table(cur, table):
@@ -53,7 +55,7 @@ def get_by_shop_code(shop_code):
     try:
         cur.execute(
             """
-            SELECT id, shop_code, name, slug, status
+            SELECT id, shop_code, name, slug, status, shop_type
             FROM tenants
             WHERE shop_code=%s
             LIMIT 1
@@ -72,7 +74,7 @@ def get_by_id(tenant_id):
     try:
         cur.execute(
             """
-            SELECT id, shop_code, name, slug, status
+            SELECT id, shop_code, name, slug, status, shop_type
             FROM tenants
             WHERE id=%s
             LIMIT 1
@@ -126,7 +128,7 @@ def list_tenants(status=None, search=""):
             params.extend([like, like])
         cur.execute(
             f"""
-            SELECT t.id, t.shop_code, t.name, t.slug, t.status, t.created_at,
+            SELECT t.id, t.shop_code, t.name, t.slug, t.status, t.shop_type, t.created_at,
                    (SELECT COUNT(*) FROM users u WHERE u.tenant_id=t.id) AS user_count,
                    s.status AS subscription_status, s.ends_on, p.name AS plan_name
             FROM tenants t
@@ -229,19 +231,20 @@ def delete_tenant(tenant_id):
         conn.close()
 
 
-def create_tenant(name, shop_code=None, status="active"):
+def create_tenant(name, shop_code=None, status="active", shop_type=None):
     name = (name or "").strip() or "Shop"
     code = (shop_code or next_shop_code()).strip().upper()
     slug = code.lower()
+    shop_type = normalize_shop_type(shop_type or DEFAULT_SHOP_TYPE)
     conn = get_db_connection()
     cur = conn.cursor()
     try:
         cur.execute(
             """
-            INSERT INTO tenants (shop_code, name, slug, status)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO tenants (shop_code, name, slug, status, shop_type)
+            VALUES (%s, %s, %s, %s, %s)
             """,
-            (code, name, slug, status),
+            (code, name, slug, status, shop_type),
         )
         tenant_id = cur.lastrowid
         _seed_product_lookups(cur, tenant_id)
@@ -257,7 +260,35 @@ def create_tenant(name, shop_code=None, status="active"):
         except Exception:
             pass
         conn.commit()
-        return {"id": tenant_id, "shop_code": code, "name": name, "slug": slug, "status": status}
+        return {
+            "id": tenant_id,
+            "shop_code": code,
+            "name": name,
+            "slug": slug,
+            "status": status,
+            "shop_type": shop_type,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def set_shop_type(tenant_id, shop_type):
+    shop_type = normalize_shop_type(shop_type)
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "UPDATE tenants SET shop_type=%s WHERE id=%s",
+            (shop_type, tenant_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Shop not found.")
+        conn.commit()
+        return shop_type
     except Exception:
         conn.rollback()
         raise

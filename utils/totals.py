@@ -1,5 +1,5 @@
-def calculate_document_totals(items, discount_percent):
-    """GST uses each product tax_rate. No CGST/SGST split (not in schema)."""
+def calculate_document_totals(items, discount_percent, inclusive_line_total=False):
+    """GST uses each line tax_rate. No CGST/SGST split (not in schema)."""
     subtotal = 0.0
     gst_amount = 0.0
 
@@ -8,8 +8,11 @@ def calculate_document_totals(items, discount_percent):
         price = float(item["price"])
         tax_rate = float(item.get("tax_rate") or 0)
         line_amount = qty * price
-        item["line_total"] = round(line_amount, 2)
         item["line_gst"] = round(line_amount * tax_rate / 100.0, 2)
+        if inclusive_line_total:
+            item["line_total"] = round(line_amount + item["line_gst"], 2)
+        else:
+            item["line_total"] = round(line_amount, 2)
         subtotal += line_amount
         gst_amount += item["line_gst"]
 

@@ -2,6 +2,7 @@ from flask import Blueprint, abort, flash, redirect, render_template, request, s
 
 from models import platform_settings_model, platform_user_model, subscription_model, tenant_model, user_model
 from utils.audit import write_audit
+from utils.shop_type import SHOP_TYPES, label as shop_type_label
 from utils.tenant import bind_platform_session
 
 platform_bp = Blueprint("platform", __name__, url_prefix="/platform")
@@ -45,7 +46,13 @@ def shops():
     if status not in ("", "active", "suspended"):
         status = ""
     rows = tenant_model.list_tenants(status=status or None, search=q)
-    return render_template("platform/shops.html", shops=rows, q=q, status=status)
+    return render_template(
+        "platform/shops.html",
+        shops=rows,
+        q=q,
+        status=status,
+        shop_type_label=shop_type_label,
+    )
 
 
 @platform_bp.route("/shops/add", methods=["GET", "POST"])
@@ -56,12 +63,17 @@ def shop_add():
         "owner_name": request.form.get("owner_name", ""),
         "owner_email": request.form.get("owner_email", ""),
         "owner_username": request.form.get("owner_username", ""),
+        "shop_type": request.form.get("shop_type", "general"),
     }
     if request.method != "POST":
-        return render_template("platform/shop_form.html", form=form)
+        return render_template("platform/shop_form.html", form=form, shop_types=SHOP_TYPES)
     tenant = None
     try:
-        tenant = tenant_model.create_tenant(form["name"], shop_code=form["shop_code"] or None)
+        tenant = tenant_model.create_tenant(
+            form["name"],
+            shop_code=form["shop_code"] or None,
+            shop_type=form["shop_type"],
+        )
         roles = {r["name"]: r["id"] for r in user_model.list_roles()}
         if "admin" not in roles:
             raise ValueError("Admin role is missing.")
@@ -82,12 +94,12 @@ def shop_add():
         if tenant:
             tenant_model.delete_tenant(tenant["id"])
         flash(str(exc), "danger")
-        return render_template("platform/shop_form.html", form=form)
+        return render_template("platform/shop_form.html", form=form, shop_types=SHOP_TYPES)
     except Exception:
         if tenant:
             tenant_model.delete_tenant(tenant["id"])
         flash("Could not create shop. Use a unique shop code.", "danger")
-        return render_template("platform/shop_form.html", form=form)
+        return render_template("platform/shop_form.html", form=form, shop_types=SHOP_TYPES)
     write_audit("CREATE", "platform", "tenant", tenant["id"], tenant["shop_code"])
     flash(f"Shop {tenant['shop_code']} created.", "success")
     return redirect(url_for("platform.shop_view", id=tenant["id"]))
@@ -111,7 +123,23 @@ def shop_view(id):
         events=events,
         seats_used=user_model.count_seat_users(id),
         format_price=subscription_model.format_price,
+        shop_types=SHOP_TYPES,
+        shop_type_label=shop_type_label,
     )
+
+
+@platform_bp.route("/shops/<int:id>/type", methods=["POST"])
+def shop_type(id):
+    shop = tenant_model.get_by_id(id)
+    if not shop:
+        abort(404)
+    try:
+        code = tenant_model.set_shop_type(id, request.form.get("shop_type"))
+        flash("Shop type updated.", "success")
+        write_audit("UPDATE", "platform", "tenant", id, code)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("platform.shop_view", id=id))
 
 
 @platform_bp.route("/shops/<int:id>/subscription", methods=["POST"])

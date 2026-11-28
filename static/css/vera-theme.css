@@ -36,6 +36,48 @@ html, body {
   padding: 20px 14px 28px;
   overflow-y: auto;
   flex-shrink: 0;
+  transition: width 0.2s ease, min-width 0.2s ease, padding 0.2s ease;
+}
+
+.sidebar-toggle {
+  position: fixed;
+  top: 50%;
+  left: 234px;
+  z-index: 1040;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--vera-border);
+  border-radius: 50%;
+  background: #ffffff;
+  color: #111827;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
+  align-items: center;
+  justify-content: center;
+  transform: translateY(-50%);
+  transition: left 0.2s ease;
+}
+
+.sidebar-toggle i {
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+.sidebar-toggle:hover {
+  background: #eff6ff;
+  color: var(--vera-primary);
+}
+
+html.sidebar-collapsed .app-sidebar-desktop {
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+html.sidebar-collapsed .sidebar-toggle {
+  left: 10px;
 }
 
 .app-offcanvas {
@@ -211,6 +253,7 @@ html, body {
   }
   .app-sidebar-desktop,
   .app-offcanvas,
+  .sidebar-toggle,
   .app-topbar,
   .app-footer,
   .no-print,
@@ -550,5 +593,63 @@ html {
 .plan-edit .form-label {
   margin-bottom: 0.2rem;
   font-size: 0.8rem;
+}
+
+.purchase-items-wrap {
+  overflow-x: auto;
+}
+
+.purchase-items-table {
+  min-width: 1120px;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.purchase-items-table .col-product {
+  width: 240px;
+  min-width: 220px;
+}
+
+.purchase-items-table .col-qty {
+  width: 72px;
+}
+
+.purchase-items-table .col-num {
+  width: 96px;
+}
+
+.purchase-items-table .col-batch {
+  width: 92px;
+}
+
+.purchase-items-table .col-exp {
+  width: 148px;
+}
+
+.purchase-items-table .product {
+  width: 100%;
+  min-width: 0;
+}
+
+.purchase-items-table .qty,
+.purchase-items-table .price,
+.purchase-items-table .gst,
+.purchase-items-table .mrp,
+.purchase-items-table .selling,
+.purchase-items-table .batch,
+.purchase-items-table .line-total {
+  width: 100%;
+  min-width: 0;
+  padding-left: 0.4rem;
+  padding-right: 0.4rem;
+}
+
+.purchase-items-table .expiry {
+  width: 100%;
+  min-width: 132px;
+}
+
+.purchase-items-table td {
+  padding: 0.4rem 0.35rem;
 }
 

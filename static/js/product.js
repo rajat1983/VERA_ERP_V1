@@ -264,12 +264,6 @@ function calculateMargin() {
 
 function validateSellingPrice() {
 
-    const vendorTyped = input && input.value.trim();
-    if (vendorTyped && hidden && hidden.value.trim() === "") {
-        alert("Please select a Vendor from the list, or leave Vendor blank.");
-        return;
-    }
-
     const categoryField = document.getElementById("category");
     if (categoryField && !categoryField.value.trim()) {
         alert("Please select a Category.");
@@ -282,21 +276,6 @@ function validateSellingPrice() {
         return;
     }
 
-    const cost = parseFloat(costPrice.value) || 0;
-    const selling = parseFloat(sellingPrice.value) || 0;
-
-    if (selling < cost) {
-
-        const modal = new bootstrap.Modal(
-            document.getElementById("priceWarningModal")
-        );
-
-        modal.show();
-
-        return;
-    }
-
-    // Submit
     if (form) {
         form.requestSubmit();
     }

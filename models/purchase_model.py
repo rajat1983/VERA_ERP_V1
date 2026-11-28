@@ -3,6 +3,94 @@ from utils.ownership import bump_stock, record_movement, require_product, requir
 from utils.tenant import tid
 from utils.totals import calculate_document_totals
 
+
+def _num(value, default=0):
+    if value is None or str(value).strip() == "":
+        return default
+    return float(value)
+
+
+def _prepare_purchase_item(cur, item):
+    prod = require_product(cur, item["product_id"])
+    cost = _num(item.get("price"), 0)
+    tax = item.get("tax_rate")
+    if tax is None or str(tax).strip() == "":
+        tax = prod["tax_rate"] if prod else 0
+    selling = item.get("selling_price")
+    if selling is None or str(selling).strip() == "":
+        selling = round(cost * 1.10, 2)
+    else:
+        selling = _num(selling, 0)
+    mrp = item.get("mrp")
+    if mrp is None or str(mrp).strip() == "":
+        mrp = prod.get("mrp") if prod else None
+    else:
+        mrp = _num(mrp, None)
+    item["price"] = cost
+    item["tax_rate"] = _num(tax, 0)
+    item["selling_price"] = selling
+    item["mrp"] = mrp
+    item["batch_no"] = (item.get("batch_no") or "").strip() or None
+    expiry = (item.get("expiry_date") or "").strip() or None
+    item["expiry_date"] = expiry
+    return item
+
+
+def _insert_purchase_item(cur, purchase_id, item):
+    cur.execute(
+        """
+        INSERT INTO purchase_items
+        (
+            tenant_id,
+            purchase_id,
+            product_id,
+            quantity,
+            price,
+            line_total,
+            tax_rate,
+            mrp,
+            selling_price,
+            batch_no,
+            expiry_date
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            tid(),
+            purchase_id,
+            item["product_id"],
+            item["qty"],
+            item["price"],
+            item["line_total"],
+            item.get("tax_rate") or 0,
+            item.get("mrp"),
+            item.get("selling_price"),
+            item.get("batch_no"),
+            item.get("expiry_date"),
+        ),
+    )
+
+
+def _sync_product_from_purchase_line(cur, item):
+    cur.execute(
+        """
+        UPDATE products
+        SET cost_price=%s,
+            selling_price=%s,
+            mrp=COALESCE(%s, mrp),
+            tax_rate=%s
+        WHERE id=%s AND tenant_id=%s
+        """,
+        (
+            item["price"],
+            item["selling_price"],
+            item.get("mrp"),
+            item.get("tax_rate") or 0,
+            item["product_id"],
+            tid(),
+        ),
+    )
+
 def create_purchase(
     purchase_no,
     vendor_id,
@@ -19,10 +107,9 @@ def create_purchase(
 
         require_vendor(cur, vendor_id)
         for item in items:
-            prod = require_product(cur, item["product_id"])
-            item["tax_rate"] = float(prod["tax_rate"] if prod else 0)
+            _prepare_purchase_item(cur, item)
 
-        totals = calculate_document_totals(items, discount)
+        totals = calculate_document_totals(items, discount, inclusive_line_total=True)
 
         cur.execute("""
             INSERT INTO purchases
@@ -60,33 +147,8 @@ def create_purchase(
 
         for item in items:
 
-            cur.execute("""
-                INSERT INTO purchase_items
-                (
-                    tenant_id,
-                    purchase_id,
-                    product_id,
-                    quantity,
-                    price,
-                    line_total
-                )
-                VALUES
-                (
-                    %s,
-                    %s,
-                    %s,
-                    %s,
-                    %s,
-                    %s
-                )
-            """, (
-                tid(),
-                purchase_id,
-                item["product_id"],
-                item["qty"],
-                item["price"],
-                item["line_total"]
-            ))
+            _insert_purchase_item(cur, purchase_id, item)
+            _sync_product_from_purchase_line(cur, item)
 
         for item in items:
             bump_stock(cur, item["product_id"], item["qty"])
@@ -380,41 +442,9 @@ def update_purchase(
             line_total = item["qty"] * item["price"]
 
             item["line_total"] = line_total
-
-            prod = require_product(cur, item["product_id"])
-            item["tax_rate"] = float(prod["tax_rate"] if prod else 0)
-
-            cur.execute("""
-                INSERT INTO purchase_items
-                (
-                    tenant_id,
-                    purchase_id,
-                    product_id,
-                    quantity,
-                    price,
-                    line_total
-                )
-                VALUES
-                (
-                    %s,
-                    %s,
-                    %s,
-                    %s,
-                    %s,
-                    %s
-                )
-            """, (
-                tid(),
-                purchase_id,
-                item["product_id"],
-                item["qty"],
-                item["price"],
-                item["line_total"]
-            ))
-
-            # -----------------------------------------
-            # Increase Stock Again
-            # -----------------------------------------
+            _prepare_purchase_item(cur, item)
+            _insert_purchase_item(cur, purchase_id, item)
+            _sync_product_from_purchase_line(cur, item)
 
             bump_stock(cur, item["product_id"], item["qty"])
             record_movement(
@@ -425,7 +455,7 @@ def update_purchase(
         # Update Purchase Total
         # -----------------------------------------
 
-        totals = calculate_document_totals(items, discount)
+        totals = calculate_document_totals(items, discount, inclusive_line_total=True)
 
         cur.execute("""
             UPDATE purchases

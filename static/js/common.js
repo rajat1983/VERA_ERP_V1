@@ -210,9 +210,38 @@ document.addEventListener("submit", function (e) {
     veraShowDenied();
 }, true);
 
+function initializeSidebarToggle() {
+    const KEY = "vera-sidebar";
+    const btn = document.getElementById("sidebarToggle");
+    if (!btn) {
+        return;
+    }
+    const icon = btn.querySelector("i");
+
+    function apply(hidden) {
+        document.documentElement.classList.toggle("sidebar-collapsed", hidden);
+        btn.setAttribute("aria-expanded", hidden ? "false" : "true");
+        const label = hidden ? "Show menu" : "Hide menu";
+        btn.setAttribute("aria-label", label);
+        btn.setAttribute("title", label);
+        if (icon) {
+            icon.className = hidden ? "bi bi-chevron-right" : "bi bi-chevron-left";
+        }
+        try {
+            localStorage.setItem(KEY, hidden ? "hidden" : "shown");
+        } catch (e) {}
+    }
+
+    apply(document.documentElement.classList.contains("sidebar-collapsed"));
+    btn.addEventListener("click", function () {
+        apply(!document.documentElement.classList.contains("sidebar-collapsed"));
+    });
+}
+
 document.addEventListener("DOMContentLoaded", function () {
 
     initializeCommonFeatures();
+    initializeSidebarToggle();
 
     if (sessionStorage.getItem("veraDenied") === "1") {
         sessionStorage.removeItem("veraDenied");

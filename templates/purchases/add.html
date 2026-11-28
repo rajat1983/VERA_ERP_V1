@@ -6,7 +6,7 @@
 <div class="page-header">
   <div>
     <h1>New purchase</h1>
-    <p>Vendor, lines, discount %, GST from product tax rate. Server totals are saved.</p>
+    <p>Vendor, lines, discount %, GST from product tax rate. Server totals are saved.{% if require_batch %} Medicine shop: batch and expiry are required on every line.{% endif %}</p>
   </div>
 </div>
 
@@ -38,6 +38,11 @@
           <label class="form-label">Purchase date <span class="text-danger">*</span></label>
           <input type="date" name="purchase_date" class="form-control" value="{{ request.form.get('purchase_date') or today }}" required>
         </div>
+        <div class="col-md-4">
+          <label class="form-label">Default markup %</label>
+          <input type="number" id="markup_percent" class="form-control" value="10" min="0" step="0.01">
+          <div class="form-text">Selling price defaults to purchase price + this %. You can edit it on each line.</div>
+        </div>
       </div>
     </div>
   </div>
@@ -47,58 +52,24 @@
       <span>Items</span>
       <button type="button" class="btn btn-sm btn-outline-primary" onclick="addRow()">Add item</button>
     </div>
-    <div class="table-responsive">
-      <table class="table vera-table align-middle mb-0">
+    <div class="table-responsive purchase-items-wrap">
+      <table class="table vera-table purchase-items-table align-middle mb-0">
         <thead>
           <tr>
-            <th>Product</th>
-            <th width="12%">Qty</th>
-            <th width="16%">Purchase price</th>
-            <th width="16%">Line total</th>
+            <th class="col-product">Product</th>
+            <th class="col-qty">Qty</th>
+            <th class="col-num">Purchase price</th>
+            <th class="col-num">GST %</th>
+            <th class="col-num">MRP</th>
+            <th class="col-num">Selling price</th>
+            <th class="col-batch">Batch{% if require_batch %} *{% endif %}</th>
+            <th class="col-exp">Exp date{% if require_batch %} *{% endif %}</th>
+            <th class="col-num">Line total</th>
             <th class="table-actions"></th>
           </tr>
         </thead>
-        <tbody id="items_table">
-          {% set selected_products = request.form.getlist('product_id[]') %}
-          {% set qtys = request.form.getlist('qty[]') %}
-          {% set prices = request.form.getlist('price[]') %}
-          {% if selected_products %}
-            {% for i in range(selected_products|length) %}
-            <tr>
-              <td>
-                <select name="product_id[]" class="form-select product">
-                  <option value="">-- Select Product --</option>
-                  {% for p in products %}
-                  <option value="{{ p.id }}" data-price="{{ p.cost_price }}" data-tax="{{ p.tax_rate }}" {% if selected_products[i] == p.id|string %}selected{% endif %}>{{ p.name }}</option>
-                  {% endfor %}
-                </select>
-              </td>
-              <td><input type="number" name="qty[]" class="form-control qty" min="1" value="{{ qtys[i] }}" required></td>
-              <td><input type="number" step="0.01" name="price[]" class="form-control price" value="{{ prices[i] }}"></td>
-              <td><input type="text" class="form-control line-total" readonly></td>
-              <td class="text-end table-actions">
-                <button type="button" class="btn btn-outline-danger btn-sm remove-row" title="Remove"><i class="bi bi-trash"></i></button>
-              </td>
-            </tr>
-            {% endfor %}
-          {% else %}
-            <tr>
-              <td>
-                <select name="product_id[]" class="form-select product">
-                  <option value="">-- Select Product --</option>
-                  {% for p in products %}
-                  <option value="{{ p.id }}" data-price="{{ p.cost_price }}" data-tax="{{ p.tax_rate }}">{{ p.name }}</option>
-                  {% endfor %}
-                </select>
-              </td>
-              <td><input type="number" name="qty[]" class="form-control qty" min="1" value="1" required></td>
-              <td><input type="number" step="0.01" name="price[]" class="form-control price"></td>
-              <td><input type="text" class="form-control line-total" readonly></td>
-              <td class="text-end table-actions">
-                <button type="button" class="btn btn-outline-danger btn-sm remove-row" title="Remove"><i class="bi bi-trash"></i></button>
-              </td>
-            </tr>
-          {% endif %}
+        <tbody id="items_table" data-require-batch="{{ '1' if require_batch else '0' }}">
+          {% include "purchases/_line.html" %}
         </tbody>
       </table>
     </div>
@@ -118,7 +89,7 @@
       <div class="page-card totals-panel">
         <div class="page-card-title">Totals</div>
         <table class="table mb-0">
-          <tr><th>Subtotal</th><td class="text-end">₹ <span id="subtotal">0.00</span></td></tr>
+          <tr><th>Subtotal (ex GST)</th><td class="text-end">₹ <span id="subtotal">0.00</span></td></tr>
           <tr><th>Discount</th><td class="text-end">₹ <span id="discount">0.00</span></td></tr>
           <tr><th>GST</th><td class="text-end">₹ <span id="gst_total">0.00</span></td></tr>
           <tr class="fw-semibold"><th>Grand total</th><th class="text-end">₹ <span id="grandTotal">0.00</span></th></tr>
@@ -134,5 +105,5 @@
 </form>
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/purchase.js') }}"></script>
+<script src="{{ url_for('static', filename='js/purchase.js') }}?v=4"></script>
 {% endblock %}

@@ -185,6 +185,12 @@ def ensure_schema():
             _add_column(cur, "purchases", "discount_amount", "discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0")
             _add_column(cur, "purchases", "status", "status VARCHAR(20) NOT NULL DEFAULT 'confirmed'")
             _ensure_status_varchar(cur, "purchases", "status", "confirmed")
+        if _has_table(cur, "purchase_items"):
+            _add_column(cur, "purchase_items", "tax_rate", "tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0")
+            _add_column(cur, "purchase_items", "mrp", "mrp DECIMAL(12,2) DEFAULT NULL")
+            _add_column(cur, "purchase_items", "selling_price", "selling_price DECIMAL(12,2) DEFAULT NULL")
+            _add_column(cur, "purchase_items", "batch_no", "batch_no VARCHAR(80) DEFAULT NULL")
+            _add_column(cur, "purchase_items", "expiry_date", "expiry_date DATE DEFAULT NULL")
 
         if _has_table(cur, "products"):
             _add_column(cur, "products", "tax_rate", "tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0")
@@ -498,6 +504,7 @@ def _ensure_tenants(cur):
             )
             """
         )
+    _add_column(cur, "tenants", "shop_type", "shop_type VARCHAR(40) NOT NULL DEFAULT 'general'")
     if not _has_table(cur, "platform_users"):
         cur.execute(
             """

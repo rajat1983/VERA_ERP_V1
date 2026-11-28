@@ -107,14 +107,16 @@ def signup():
         "owner_name": request.form.get("owner_name", ""),
         "owner_email": request.form.get("owner_email", ""),
         "owner_username": request.form.get("owner_username", ""),
+        "shop_type": request.form.get("shop_type", "general"),
     }
+    from utils.shop_type import SHOP_TYPES
     if request.method != "POST":
-        return render_template("auth/signup.html", form=form, plans=plans)
+        return render_template("auth/signup.html", form=form, plans=plans, shop_types=SHOP_TYPES)
     tenant = None
     try:
         if not plans:
             raise ValueError("No public plans are available. Contact the platform operator.")
-        tenant = tenant_model.create_tenant(form["shop_name"])
+        tenant = tenant_model.create_tenant(form["shop_name"], shop_type=form["shop_type"])
         roles = {r["name"]: r["id"] for r in user_model.list_roles()}
         if "admin" not in roles:
             raise ValueError("Admin role is missing.")
@@ -132,12 +134,12 @@ def signup():
         if tenant:
             tenant_model.delete_tenant(tenant["id"])
         flash(str(exc), "danger")
-        return render_template("auth/signup.html", form=form, plans=plans)
+        return render_template("auth/signup.html", form=form, plans=plans, shop_types=SHOP_TYPES)
     except Exception:
         if tenant:
             tenant_model.delete_tenant(tenant["id"])
         flash("Could not create the shop. Try a different username or email.", "danger")
-        return render_template("auth/signup.html", form=form, plans=plans)
+        return render_template("auth/signup.html", form=form, plans=plans, shop_types=SHOP_TYPES)
     write_audit("CREATE", "signup", "tenant", tenant["id"], tenant["shop_code"])
     flash(
         f"Shop created. Your shop code is {tenant['shop_code']}. Sign in after Super Admin activates the plan.",

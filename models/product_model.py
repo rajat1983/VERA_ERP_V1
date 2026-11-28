@@ -38,11 +38,12 @@ def get_products(tenant_id=None):
     tid = _tid(tenant_id)
 
     cur.execute("""
-        SELECT
+            SELECT
             id,
             name,
             cost_price,
             selling_price,
+            mrp,
             stock_qty,
             tax_rate
         FROM products
@@ -187,8 +188,8 @@ def add_product(data):
             data["sku"],
             _blank(data.get("barcode")) or data["sku"],
             data["image"],
-            data["cost_price"],
-            data["selling_price"],
+            _num(data.get("cost_price"), 0),
+            _num(data.get("selling_price"), 0),
             _num(data.get("mrp"), None),
             data["stock_qty"],
             data["reorder_level"],
@@ -251,19 +252,14 @@ def update_product(id, data):
     cur = conn.cursor()
     cur.execute("""
         UPDATE products SET
-            vendor_id=%s,
             name=%s,
             short_name=%s,
             brand=%s,
             sku=%s,
             barcode=%s,
             image=%s,
-            cost_price=%s,
-            selling_price=%s,
-            mrp=%s,
             reorder_level=%s,
             low_stock_threshold=%s,
-            tax_rate=%s,
             hsn_code=%s,
             unit=%s,
             product_type=%s,
@@ -272,19 +268,14 @@ def update_product(id, data):
             status=%s
         WHERE id=%s AND tenant_id=%s
     """, (
-        _blank(data.get("vendor_id")),
         data["name"],
         _blank(data.get("short_name")),
         _blank(data.get("brand")),
         data["sku"],
         _blank(data.get("barcode")),
         data["image"],
-        data["cost_price"],
-        data["selling_price"],
-        _num(data.get("mrp"), None),
         data["reorder_level"],
         _num(data.get("low_stock_threshold"), 0),
-        data.get("tax_rate") or 0,
         _blank(data.get("hsn_code")),
         ensure_unit(data.get("unit")) or "pcs",
         resolve_product_type(data.get("product_type")),

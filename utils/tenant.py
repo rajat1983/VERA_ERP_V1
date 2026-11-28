@@ -34,9 +34,11 @@ def bind_shop_session(user, tenant):
     session["role"] = user.get("role") or "staff"
     session["tenant_id"] = int(tenant["id"])
     session["shop_code"] = tenant["shop_code"]
+    session["shop_type"] = tenant.get("shop_type") or "general"
     session.permanent = True
     if has_app_context():
         g.tenant_id = int(tenant["id"])
+        g.shop_type = session["shop_type"]
 
 
 def bind_platform_session(platform_user):

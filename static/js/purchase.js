@@ -16,9 +16,93 @@ function initializePurchase() {
 
     bindRemoveRow();
     bindProductSelection();
+    bindExpiryChecks();
     calculateTotals();
     bindEnterNavigation();
 
+}
+
+function isoToday() {
+    const now = new Date();
+    const month = String(now.getMonth() + 1).padStart(2, "0");
+    const day = String(now.getDate()).padStart(2, "0");
+    return `${now.getFullYear()}-${month}-${day}`;
+}
+
+function parseISODate(value) {
+    if (!value) {
+        return null;
+    }
+    const parts = value.split("-").map(Number);
+    if (parts.length < 3 || !parts[0] || !parts[1] || !parts[2]) {
+        return null;
+    }
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
+function addMonths(day, months) {
+    return new Date(day.getFullYear(), day.getMonth() + months, day.getDate());
+}
+
+function startOfToday() {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+function expiryStatus(value) {
+    const exp = parseISODate(value);
+    if (!exp) {
+        return "empty";
+    }
+    const today = startOfToday();
+    if (exp < today) {
+        return "expired";
+    }
+    if (exp < addMonths(today, 6)) {
+        return "near";
+    }
+    return "ok";
+}
+
+function bindExpiryChecks() {
+    const table = document.getElementById("items_table");
+    if (!table) {
+        return;
+    }
+    const min = isoToday();
+    table.querySelectorAll(".expiry").forEach((input) => {
+        input.setAttribute("min", min);
+    });
+    table.addEventListener("change", function (event) {
+        if (!event.target.classList.contains("expiry")) {
+            return;
+        }
+        handleExpiryInput(event.target);
+    });
+}
+
+function handleExpiryInput(input) {
+    const status = expiryStatus(input.value);
+    if (status === "expired") {
+        input.value = "";
+        input.removeAttribute("data-near-acked");
+        Swal.fire({
+            icon: "error",
+            title: "Expiry date not allowed",
+            text: "Expiry date cannot be earlier than today. This product cannot be added with that date.",
+        });
+        return;
+    }
+    if (status === "near") {
+        input.setAttribute("data-near-acked", "1");
+        Swal.fire({
+            icon: "warning",
+            title: "Expiry within 6 months",
+            text: "This product expires in less than 6 months. You can still add it.",
+        });
+        return;
+    }
+    input.removeAttribute("data-near-acked");
 }
 
 // ========================================
@@ -35,13 +119,23 @@ function addRow() {
 
     newRow.querySelectorAll("input").forEach(input => {
         input.value = "";
+        if (input.classList.contains("selling")) {
+            input.setAttribute("data-selling-locked", "0");
+        }
     });
 
     newRow.querySelectorAll("select").forEach(select => {
         select.selectedIndex = 0;
     });
 
+    const qty = newRow.querySelector(".qty");
+    if (qty) qty.value = "1";
     newRow.querySelector(".line-total").value = "0.00";
+    const expiry = newRow.querySelector(".expiry");
+    if (expiry) {
+        expiry.setAttribute("min", isoToday());
+        expiry.removeAttribute("data-near-acked");
+    }
 
     table.appendChild(newRow);
 
@@ -51,6 +145,26 @@ function addRow() {
     newRow.querySelector(".product").focus();
 
 }
+function markupRate() {
+    const field = document.getElementById("markup_percent");
+    let pct = field ? parseFloat(field.value) : 10;
+    if (isNaN(pct) || pct < 0) pct = 10;
+    return pct / 100;
+}
+
+function suggestedSelling(cost) {
+    return (cost * (1 + markupRate())).toFixed(2);
+}
+
+function applySuggestedSelling(row) {
+    const selling = row.querySelector(".selling");
+    if (!selling || selling.getAttribute("data-selling-locked") === "1") {
+        return;
+    }
+    const price = parseFloat(row.querySelector(".price").value) || 0;
+    selling.value = price ? suggestedSelling(price) : "";
+}
+
 function bindEnterNavigation() {
 
     document.addEventListener("keydown", function (e) {
@@ -66,33 +180,23 @@ function bindEnterNavigation() {
         e.preventDefault();
 
         if (e.target.classList.contains("product")) {
-
             row.querySelector(".qty").focus();
-
-        }
-
-        else if (e.target.classList.contains("qty")) {
-
+        } else if (e.target.classList.contains("qty")) {
             row.querySelector(".price").focus();
-
-        }
-
-        else if (e.target.classList.contains("price")) {
-
+        } else if (e.target.classList.contains("price")) {
+            row.querySelector(".gst").focus();
+        } else if (e.target.classList.contains("gst")) {
+            row.querySelector(".mrp").focus();
+        } else if (e.target.classList.contains("mrp")) {
+            row.querySelector(".selling").focus();
+        } else if (e.target.classList.contains("selling")) {
             const rows = document.querySelectorAll("#items_table tr");
-
             const isLastRow = row === rows[rows.length - 1];
-
             if (isLastRow) {
-
                 addRow();
-
             } else {
-
                 row.nextElementSibling.querySelector(".product").focus();
-
             }
-
         }
 
     });
@@ -138,16 +242,16 @@ function calculateTotals() {
         const price =
             parseFloat(row.querySelector(".price").value) || 0;
 
-        const total = qty * price;
-        const product = row.querySelector(".product");
-        const option = product ? product.selectedOptions[0] : null;
-        const tax = option && option.value ? (parseFloat(option.dataset.tax) || 0) : 0;
+        const exclusive = qty * price;
+        const gstField = row.querySelector(".gst");
+        const tax = gstField ? (parseFloat(gstField.value) || 0) : 0;
+        const lineGst = exclusive * tax / 100;
+        const inclusive = exclusive + lineGst;
 
-        row.querySelector(".line-total").value =
-            total.toFixed(2);
+        row.querySelector(".line-total").value = inclusive.toFixed(2);
 
-        subtotal += total;
-        gst += total * tax / 100;
+        subtotal += exclusive;
+        gst += lineGst;
 
     });
 
@@ -172,10 +276,21 @@ function calculateTotals() {
 
 document.addEventListener("input", function(e){
 
+    if (e.target.classList.contains("price")) {
+        applySuggestedSelling(e.target.closest("tr"));
+    }
+    if (e.target.classList.contains("selling")) {
+        e.target.setAttribute("data-selling-locked", "1");
+    }
+    if (e.target.id === "markup_percent") {
+        document.querySelectorAll("#items_table tr").forEach(applySuggestedSelling);
+    }
     if(
         e.target.classList.contains("qty") ||
         e.target.classList.contains("price") ||
-        e.target.id === "discount_input"
+        e.target.classList.contains("gst") ||
+        e.target.id === "discount_input" ||
+        e.target.id === "markup_percent"
     ){
 
         calculateTotals();
@@ -246,11 +361,13 @@ function bindProductSelection() {
         const row = e.target.closest("tr");
 
         const selected = e.target.options[e.target.selectedIndex];
-
-        const price = selected.dataset.price || 0;
-
-        row.querySelector(".price").value = price;
-
+        const cost = parseFloat(selected.dataset.price || 0) || 0;
+        row.querySelector(".price").value = cost || "";
+        row.querySelector(".gst").value = selected.dataset.tax || 0;
+        row.querySelector(".mrp").value = selected.dataset.mrp || "";
+        const selling = row.querySelector(".selling");
+        selling.setAttribute("data-selling-locked", "0");
+        selling.value = cost ? suggestedSelling(cost) : "";
         calculateTotals();
 
     });
@@ -288,7 +405,16 @@ function validateDuplicateProducts(currentSelect) {
         const row = currentSelect.closest("tr");
 
         row.querySelector(".price").value = "";
-        row.querySelector(".qty").value = "";
+        row.querySelector(".qty").value = "1";
+        const gst = row.querySelector(".gst");
+        const mrp = row.querySelector(".mrp");
+        const selling = row.querySelector(".selling");
+        if (gst) gst.value = "";
+        if (mrp) mrp.value = "";
+        if (selling) {
+            selling.value = "";
+            selling.setAttribute("data-selling-locked", "0");
+        }
         row.querySelector(".line-total").value = "0.00";
 
         calculateTotals();
@@ -306,14 +432,66 @@ function confirmPurchaseSubmit(event) {
 
     event.preventDefault();
 
+    const table = document.getElementById("items_table");
+    if (table && table.dataset.requireBatch === "1") {
+        const rows = table.querySelectorAll("tr");
+        for (const row of rows) {
+            const product = row.querySelector(".product");
+            if (!product || !product.value) {
+                continue;
+            }
+            const batch = row.querySelector(".batch");
+            const expiry = row.querySelector(".expiry");
+            if (!batch || !batch.value.trim() || !expiry || !expiry.value) {
+                Swal.fire({
+                    icon: "warning",
+                    title: "Batch & expiry required",
+                    text: "Medicine shops must enter batch number and expiry date on every line.",
+                });
+                return;
+            }
+        }
+    }
+
+    let expiredLine = false;
+    let nearExpiry = false;
+    if (table) {
+        table.querySelectorAll("tr").forEach((row) => {
+            const product = row.querySelector(".product");
+            const expiry = row.querySelector(".expiry");
+            if (!product || !product.value || !expiry || !expiry.value) {
+                return;
+            }
+            const status = expiryStatus(expiry.value);
+            if (status === "expired") {
+                expiredLine = true;
+            }
+            if (status === "near" && expiry.getAttribute("data-near-acked") !== "1") {
+                nearExpiry = true;
+            }
+        });
+    }
+    if (expiredLine) {
+        Swal.fire({
+            icon: "error",
+            title: "Expiry date not allowed",
+            text: "Expiry date cannot be earlier than today. That product cannot be added.",
+        });
+        return;
+    }
+
     const isEdit = window.location.pathname.includes("/edit/");
+    const saveTitle = isEdit ? "Update Purchase?" : "Save Purchase?";
+    const saveText = nearExpiry
+        ? "One or more products expire in less than 6 months. You can still save this purchase."
+        : (isEdit
+            ? "Do you want to update this purchase?"
+            : "Do you want to save this purchase?");
 
     Swal.fire({
-        title: isEdit ? "Update Purchase?" : "Save Purchase?",
-        text: isEdit
-            ? "Do you want to update this purchase?"
-            : "Do you want to save this purchase?",
-        icon: "question",
+        title: saveTitle,
+        text: saveText,
+        icon: nearExpiry ? "warning" : "question",
         showCancelButton: true,
         confirmButtonText: isEdit ? "Yes, Update" : "Yes, Save",
         cancelButtonText: "Cancel"

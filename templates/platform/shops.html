@@ -30,6 +30,7 @@
         <tr>
           <th>Shop code</th>
           <th>Name</th>
+          <th>Type</th>
           <th>Status</th>
           <th>Users</th>
           <th>Subscription</th>
@@ -41,6 +42,7 @@
         <tr>
           <td><code>{{ shop.shop_code }}</code></td>
           <td>{{ shop.name }}</td>
+          <td>{{ shop_type_label(shop.shop_type) }}</td>
           <td>
             {% if shop.status == 'active' %}
             <span class="badge text-bg-success">Active</span>
@@ -61,7 +63,7 @@
           <td class="text-end"><a href="{{ url_for('platform.shop_view', id=shop.id) }}">View</a></td>
         </tr>
         {% else %}
-        <tr><td colspan="6" class="text-muted">No shops match this filter.</td></tr>
+        <tr><td colspan="7" class="text-muted">No shops match this filter.</td></tr>
         {% endfor %}
       </tbody>
     </table>

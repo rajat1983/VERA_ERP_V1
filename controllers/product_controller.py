@@ -21,15 +21,15 @@ product_bp = Blueprint("product", __name__)
 
 def _product_form_data(image_name):
     return {
-        "vendor_id": request.form.get("vendor_id"),
+        "vendor_id": None,
         "name": request.form.get("name"),
         "short_name": request.form.get("short_name"),
         "brand": request.form.get("brand"),
         "sku": request.form.get("sku"),
         "barcode": request.form.get("barcode"),
         "image": image_name,
-        "cost_price": request.form.get("cost_price"),
-        "selling_price": request.form.get("selling_price"),
+        "cost_price": request.form.get("cost_price") or 0,
+        "selling_price": request.form.get("selling_price") or 0,
         "mrp": request.form.get("mrp"),
         "stock_qty": request.form.get("stock_qty"),
         "reorder_level": request.form.get("reorder_level"),

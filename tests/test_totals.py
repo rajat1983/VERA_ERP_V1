@@ -29,6 +29,16 @@ def test_discount_zero_and_hundred():
     assert full["grand_total"] == 20
 
 
+def test_purchase_line_total_includes_gst():
+    items = [{"qty": 1, "price": 48.5, "tax_rate": 12}]
+    totals = calculate_document_totals(items, 0, inclusive_line_total=True)
+    assert items[0]["line_gst"] == 5.82
+    assert items[0]["line_total"] == 54.32
+    assert totals["subtotal"] == 48.5
+    assert totals["gst_amount"] == 5.82
+    assert totals["grand_total"] == 54.32
+
+
 def test_discount_out_of_range():
     items = [{"qty": 1, "price": 10, "tax_rate": 0}]
     with pytest.raises(ValueError):

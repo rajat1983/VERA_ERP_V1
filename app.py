@@ -223,6 +223,8 @@ def _guard():
         return redirect(url_for("auth.login"))
     g.tenant_id = int(tenant["id"])
     session["tenant_id"] = g.tenant_id
+    g.shop_type = tenant.get("shop_type") or session.get("shop_type") or "general"
+    session["shop_type"] = g.shop_type
     billing_ok = {
         "billing.expired",
         "billing.home",

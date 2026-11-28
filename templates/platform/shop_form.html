@@ -19,6 +19,15 @@
       <label class="form-label" for="shop_code">Shop code (optional)</label>
       <input class="form-control" id="shop_code" name="shop_code" maxlength="16" value="{{ form.shop_code }}" placeholder="Leave blank to auto-generate SHOP0002…">
     </div>
+    <div class="mb-3">
+      <label class="form-label" for="shop_type">Shop type</label>
+      <select class="form-select" id="shop_type" name="shop_type" required>
+        {% for code, label in shop_types %}
+        <option value="{{ code }}" {% if form.shop_type == code %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <div class="form-text">Medicine shops require batch number and expiry date on every purchase line.</div>
+    </div>
     <hr>
     <h2 class="h6">Shop admin</h2>
     <div class="mb-3">
