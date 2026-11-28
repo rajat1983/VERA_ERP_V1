@@ -33,6 +33,38 @@ def _add_column(cur, table, column, ddl):
         cur.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
+def _ensure_varchar(cur, table, column, length, default=None):
+    """Widen ENUM/short VARCHAR so shop-defined values are not truncated (MySQL 1265)."""
+    cur.execute(
+        """
+        SELECT DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE, COLUMN_DEFAULT
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = %s
+          AND COLUMN_NAME = %s
+        """,
+        (table, column),
+    )
+    col = cur.fetchone()
+    if not col:
+        return
+    data_type = (col["DATA_TYPE"] or "").lower()
+    max_len = col["CHARACTER_MAXIMUM_LENGTH"]
+    too_short = data_type == "enum" or (max_len is not None and int(max_len) < int(length))
+    if not too_short:
+        return
+    nullable = "NULL" if col["IS_NULLABLE"] == "YES" else "NOT NULL"
+    default_sql = ""
+    chosen = default
+    if chosen is None and col["COLUMN_DEFAULT"] is not None and data_type != "enum":
+        chosen = col["COLUMN_DEFAULT"]
+    if chosen is not None:
+        default_sql = " DEFAULT '%s'" % str(chosen).replace("'", "''")
+    cur.execute(
+        f"ALTER TABLE `{table}` MODIFY COLUMN `{column}` VARCHAR({int(length)}) {nullable}{default_sql}"
+    )
+
+
 def _ensure_status_varchar(cur, table, column, default):
     """ENUM/short VARCHAR cannot store 'cancelled' (MySQL 1265)."""
     cur.execute(
@@ -157,8 +189,10 @@ def ensure_schema():
         if _has_table(cur, "products"):
             _add_column(cur, "products", "tax_rate", "tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0")
             _add_column(cur, "products", "hsn_code", "hsn_code VARCHAR(20) DEFAULT NULL")
-            _add_column(cur, "products", "unit", "unit VARCHAR(20) DEFAULT 'pcs'")
-            _add_column(cur, "products", "product_type", "product_type VARCHAR(40) DEFAULT 'finished_goods'")
+            _add_column(cur, "products", "unit", "unit VARCHAR(80) DEFAULT 'pcs'")
+            _add_column(cur, "products", "product_type", "product_type VARCHAR(80) DEFAULT 'finished_goods'")
+            _ensure_varchar(cur, "products", "unit", 80, "pcs")
+            _ensure_varchar(cur, "products", "product_type", 80, "finished_goods")
             _add_column(cur, "products", "category", "category VARCHAR(80) DEFAULT NULL")
             _add_column(cur, "products", "short_name", "short_name VARCHAR(80) DEFAULT NULL")
             _add_column(cur, "products", "brand", "brand VARCHAR(80) DEFAULT NULL")
@@ -166,7 +200,8 @@ def ensure_schema():
             _add_column(cur, "products", "mrp", "mrp DECIMAL(12,2) DEFAULT NULL")
             _add_column(cur, "products", "low_stock_threshold", "low_stock_threshold INT NOT NULL DEFAULT 0")
             _add_column(cur, "products", "description", "description TEXT")
-            _add_column(cur, "products", "notes", "notes TEXT")
+            if _has_column(cur, "products", "notes"):
+                cur.execute("ALTER TABLE products DROP COLUMN notes")
             _ensure_product_categories(cur)
 
         if _has_table(cur, "production_batches"):
@@ -376,6 +411,8 @@ _TENANT_TABLES = (
     "company",
     "products",
     "product_categories",
+    "product_units",
+    "product_types",
     "customers",
     "vendors",
     "services",
@@ -604,6 +641,7 @@ def _ensure_tenants(cur):
         _ensure_unique(cur, "vendors", "uq_vendors_tenant_code", ("tenant_id", "vendor_code"))
 
     _ensure_safe_tenant_uniques(cur)
+    _ensure_product_lookups(cur)
     _ensure_billing(cur)
 
 
@@ -673,6 +711,78 @@ def _ensure_safe_tenant_uniques(cur):
     if _has_table(cur, "stock_movements"):
         _ensure_index(
             cur, "stock_movements", "idx_stock_movements_ref", ("tenant_id", "reference_type", "reference_id")
+        )
+
+
+def _ensure_product_lookups(cur):
+    if not _has_table(cur, "product_units"):
+        cur.execute(
+            """
+            CREATE TABLE product_units (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                name VARCHAR(80) NOT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_product_units_tenant_name (tenant_id, name),
+                KEY idx_product_units_tenant (tenant_id)
+            )
+            """
+        )
+    if not _has_table(cur, "product_types"):
+        cur.execute(
+            """
+            CREATE TABLE product_types (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                name VARCHAR(80) NOT NULL,
+                code VARCHAR(40) NOT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_product_types_tenant_name (tenant_id, name),
+                UNIQUE KEY uq_product_types_tenant_code (tenant_id, code),
+                KEY idx_product_types_tenant (tenant_id)
+            )
+            """
+        )
+    if not _has_table(cur, "tenants"):
+        return
+    default_units = ("pcs", "pack", "box", "kg", "ltr", "dozen", "set")
+    default_types = (
+        ("finished_goods", "Finished goods"),
+        ("raw_material", "Raw material"),
+        ("service", "Service"),
+    )
+    cur.execute("SELECT id FROM tenants")
+    tenant_ids = [row["id"] for row in cur.fetchall()]
+    for tenant_id in tenant_ids:
+        for name in default_units:
+            cur.execute(
+                "INSERT IGNORE INTO product_units (tenant_id, name) VALUES (%s, %s)",
+                (tenant_id, name),
+            )
+        for code, name in default_types:
+            cur.execute(
+                """
+                INSERT IGNORE INTO product_types (tenant_id, name, code)
+                VALUES (%s, %s, %s)
+                """,
+                (tenant_id, name, code),
+            )
+    if _has_table(cur, "products"):
+        cur.execute(
+            """
+            INSERT IGNORE INTO product_units (tenant_id, name)
+            SELECT DISTINCT tenant_id, TRIM(unit)
+            FROM products
+            WHERE unit IS NOT NULL AND TRIM(unit) <> ''
+            """
+        )
+        cur.execute(
+            """
+            INSERT IGNORE INTO product_types (tenant_id, name, code)
+            SELECT DISTINCT tenant_id, TRIM(product_type), TRIM(product_type)
+            FROM products
+            WHERE product_type IS NOT NULL AND TRIM(product_type) <> ''
+            """
         )
 
 

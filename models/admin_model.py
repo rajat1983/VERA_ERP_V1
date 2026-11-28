@@ -21,6 +21,8 @@ _RESET_TABLES = _TX_TABLES + (
     "vendors",
     "products",
     "product_categories",
+    "product_units",
+    "product_types",
     "services",
     "service_categories",
 )
@@ -87,6 +89,9 @@ def reset_database():
     try:
         cur.execute("SET FOREIGN_KEY_CHECKS=0")
         _delete_tenant_rows(cur, _RESET_TABLES, tenant_id)
+        from models.tenant_model import _seed_product_lookups
+
+        _seed_product_lookups(cur, tenant_id)
         cur.execute("SET FOREIGN_KEY_CHECKS=1")
         conn.commit()
         return True

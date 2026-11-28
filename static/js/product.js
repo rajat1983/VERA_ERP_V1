@@ -45,7 +45,7 @@ function initializeProductModule() {
     // Form
     // ---------------------------------------------
 
-    form = document.querySelector("form");
+    form = document.getElementById("productForm") || document.querySelector("form.needs-validation");
 
     // ---------------------------------------------
     // Vendor
@@ -264,18 +264,21 @@ function calculateMargin() {
 
 function validateSellingPrice() {
 
-    // Vendor Validation
-    if (!hidden || hidden.value.trim() === "") {
-
-        alert("Please select a Vendor.");
-
+    const vendorTyped = input && input.value.trim();
+    if (vendorTyped && hidden && hidden.value.trim() === "") {
+        alert("Please select a Vendor from the list, or leave Vendor blank.");
         return;
-
     }
 
     const categoryField = document.getElementById("category");
     if (categoryField && !categoryField.value.trim()) {
         alert("Please select a Category.");
+        return;
+    }
+
+    const unitField = document.getElementById("unit");
+    if (unitField && !unitField.value.trim()) {
+        alert("Please select a Unit.");
         return;
     }
 
@@ -476,21 +479,14 @@ async function createVendor(name) {
 // =======================================================
 
 function validateVendorSelection(event) {
-
-    if (!hidden) {
-        return;
+    if (event.target && event.target.id === "bulkUploadForm") {
+        return true;
     }
-
-    if (hidden.value.trim() === "") {
-
+    const vendorTyped = input && input.value.trim();
+    if (vendorTyped && hidden && hidden.value.trim() === "") {
         event.preventDefault();
-
-        alert("Please select a Vendor.");
-
+        alert("Please select a Vendor from the list, or leave Vendor blank.");
         return false;
-
     }
-
     return true;
-
 }

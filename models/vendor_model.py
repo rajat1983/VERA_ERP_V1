@@ -417,6 +417,50 @@ def generate_vendor_code():
 
     return vendor_code
 
+
+def ensure_vendor_by_name(name, phone=None):
+    name = (name or "").strip()
+    phone = (phone or "").strip() or None
+    if not name:
+        return None
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT id, phone FROM vendors
+            WHERE tenant_id=%s AND LOWER(name)=LOWER(%s)
+            LIMIT 1
+            """,
+            (tid(), name),
+        )
+        row = cur.fetchone()
+        if row:
+            if phone and not (row.get("phone") or "").strip():
+                cur.execute(
+                    "UPDATE vendors SET phone=%s WHERE id=%s AND tenant_id=%s",
+                    (phone, row["id"], tid()),
+                )
+                conn.commit()
+            return row["id"]
+        code = generate_vendor_code()
+        cur.execute(
+            """
+            INSERT INTO vendors
+            (tenant_id, vendor_code, name, email, phone, gst_number, address, city, state, pincode, status)
+            VALUES (%s, %s, %s, NULL, %s, NULL, NULL, NULL, NULL, NULL, 'Active')
+            """,
+            (tid(), code, name, phone),
+        )
+        conn.commit()
+        return cur.lastrowid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
 def get_vendor_by_id(id):
 
     conn = get_db_connection()

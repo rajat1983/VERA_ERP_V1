@@ -60,6 +60,7 @@ def _staff_form_blocked(path):
         "/vendors/edit",
         "/products/add",
         "/products/edit",
+        "/products/bulk-upload",
         "/services/add",
         "/services/",
         "/purchases/add",

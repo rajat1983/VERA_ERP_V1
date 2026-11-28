@@ -13,6 +13,25 @@ def _has_table(cur, table):
     return cur.fetchone()["c"] > 0
 
 
+def _seed_product_lookups(cur, tenant_id):
+    if _has_table(cur, "product_units"):
+        for name in ("pcs", "pack", "box", "kg", "ltr", "dozen", "set"):
+            cur.execute(
+                "INSERT IGNORE INTO product_units (tenant_id, name) VALUES (%s, %s)",
+                (tenant_id, name),
+            )
+    if _has_table(cur, "product_types"):
+        for code, name in (
+            ("finished_goods", "Finished goods"),
+            ("raw_material", "Raw material"),
+            ("service", "Service"),
+        ):
+            cur.execute(
+                "INSERT IGNORE INTO product_types (tenant_id, name, code) VALUES (%s, %s, %s)",
+                (tenant_id, name, code),
+            )
+
+
 def _has_column(cur, table, column):
     cur.execute(
         """
@@ -225,6 +244,7 @@ def create_tenant(name, shop_code=None, status="active"):
             (code, name, slug, status),
         )
         tenant_id = cur.lastrowid
+        _seed_product_lookups(cur, tenant_id)
         try:
             if _has_table(cur, "company") and _has_column(cur, "company", "tenant_id"):
                 cur.execute(

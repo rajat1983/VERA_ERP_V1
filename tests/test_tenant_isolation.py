@@ -27,7 +27,10 @@ def _cleanup():
             cur.execute(f"DELETE FROM subscriptions WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM products WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM product_categories WHERE tenant_id IN ({fmt})", ids)
+            cur.execute(f"DELETE FROM product_units WHERE tenant_id IN ({fmt})", ids)
+            cur.execute(f"DELETE FROM product_types WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM customers WHERE tenant_id IN ({fmt})", ids)
+            cur.execute(f"DELETE FROM vendors WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM users WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM company WHERE tenant_id IN ({fmt})", ids)
             cur.execute("DELETE FROM tenants WHERE shop_code IN ('TESTA', 'TESTB')")
@@ -110,6 +113,8 @@ def test_product_isolation(isolation):
             }
         )
         product_model.add_category("ZTISO-Cat-A")
+        product_model.add_unit("ZTISO-jar")
+        product_model.add_type("ZTISO Custom")
 
     with app.test_request_context("/"):
         from flask import g, session
@@ -120,6 +125,8 @@ def test_product_isolation(isolation):
         assert all("Alpha" not in (r.get("name") or "") for r in rows)
         assert not product_model.product_search("ZTISO-A-1")
         assert not product_model.search_categories("ZTISO-Cat")
+        assert not product_model.search_units("ZTISO-jar")
+        assert not product_model.search_types("ZTISO Custom")
         found = product_model.get_product_by_id(0)
         assert found is None
 
@@ -132,6 +139,69 @@ def test_product_isolation(isolation):
         assert len(found) == 1
         cats = product_model.search_categories("ZTISO-Cat")
         assert any(c["name"] == "ZTISO-Cat-A" for c in cats)
+        assert any(u["name"] == "ZTISO-jar" for u in product_model.search_units("ZTISO-jar"))
+        types = product_model.search_types("ZTISO Custom")
+        assert any(t["name"] == "ZTISO Custom" for t in types)
+
+
+def test_product_bulk_import_creates_lookups(isolation):
+    from app import app
+    from utils.product_import import import_rows
+
+    tenant_a, tenant_b = isolation
+    rows = [
+        (
+            2,
+            {
+                "name": "ZTBLK Bulk One",
+                "category": "ZTBLK-Cat",
+                "product_type": "ZTBLK Type",
+                "unit": "ZTBLK-bag",
+                "vendor": "ZTBLK Vendor",
+                "vendor_mobile": "9000011111",
+                "cost_price": "10",
+                "selling_price": "15",
+                "sku": "ZTBLK-SKU-1",
+                "status": "active",
+                "stock_qty": "3",
+            },
+        )
+    ]
+    with app.test_request_context("/"):
+        from flask import g, session
+
+        session["tenant_id"] = tenant_a["id"]
+        g.tenant_id = tenant_a["id"]
+        result = import_rows(rows)
+        assert result["created"] == 1
+        assert result["lookups"]["category"] == 1
+        assert result["lookups"]["unit"] == 1
+        assert result["lookups"]["product_type"] == 1
+        assert result["lookups"]["vendor"] == 1
+        assert product_model.sku_exists("ZTBLK-SKU-1")
+        from db import get_db_connection
+        from utils.tenant import current_tenant_id
+
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT phone FROM vendors WHERE tenant_id=%s AND name=%s LIMIT 1",
+            (current_tenant_id(), "ZTBLK Vendor"),
+        )
+        vendor = cur.fetchone()
+        cur.close()
+        conn.close()
+        assert vendor and vendor["phone"] == "9000011111"
+
+    with app.test_request_context("/"):
+        from flask import g, session
+
+        session["tenant_id"] = tenant_b["id"]
+        g.tenant_id = tenant_b["id"]
+        assert not product_model.sku_exists("ZTBLK-SKU-1")
+        assert not product_model.search_categories("ZTBLK-Cat")
+        assert not product_model.search_units("ZTBLK-bag")
+        assert not product_model.search_types("ZTBLK Type")
 
 
 def test_customer_sale_isolation(isolation):

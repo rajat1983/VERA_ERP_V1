@@ -2,7 +2,7 @@
 {% block title %}Point Of Sale — VERA ERP{% endblock %}
 {% block page_title %}Point Of Sale{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/vera-pos.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/vera-pos.css') }}?v=2">
 {% endblock %}
 {% block content %}
 <div class="pos-page" id="posApp"
@@ -128,5 +128,5 @@
 </div>
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/pos.js') }}"></script>
+<script src="{{ url_for('static', filename='js/pos.js') }}?v=2"></script>
 {% endblock %}

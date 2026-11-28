@@ -119,18 +119,54 @@
         });
     }
 
+    function hashHue(text) {
+        let hash = 0;
+        const value = String(text || "");
+        for (let i = 0; i < value.length; i += 1) {
+            hash = ((hash << 5) - hash) + value.charCodeAt(i);
+            hash |= 0;
+        }
+        return Math.abs(hash) % 360;
+    }
+
+    function initialsFromName(name) {
+        const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) return "?";
+        if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+        return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+    }
+
+    function placeholderThumb(p, isService) {
+        const hue = hashHue((p.name || "") + "|" + (p.unit || "") + "|" + (p.product_type || ""));
+        const unit = (p.unit || (isService ? "svc" : "pcs")).slice(0, 12);
+        return (
+            '<div class="pos-thumb" style="background:hsl(' + hue + ',55%,90%);color:hsl(' + hue + ',50%,28%)">' +
+            '<span class="pos-thumb-initials">' + escapeHtml(initialsFromName(p.name)) + "</span>" +
+            '<span class="pos-thumb-unit">' + escapeHtml(unit) + "</span>" +
+            "</div>"
+        );
+    }
+
+    function thumbHtml(p, isService) {
+        const fallback = placeholderThumb(p, isService);
+        if (!p.image) {
+            return fallback;
+        }
+        return (
+            '<img src="/static/uploads/products/' + encodeURIComponent(p.image) + '" alt="' + escapeHtml(p.name || "") + '" onerror="this.style.display=\'none\';this.nextElementSibling.hidden=false">' +
+            '<div hidden>' + fallback + "</div>"
+        );
+    }
+
     function cardHtml(p) {
         const isService = p.product_type === "service";
-        const img = p.image
-            ? '<img src="/static/uploads/products/' + encodeURIComponent(p.image) + '" alt="">'
-            : (isService ? '<i class="bi bi-briefcase"></i>' : '<i class="bi bi-box-seam"></i>');
         const out = !isService && p.stock_qty <= 0;
         const meta = isService ? escapeHtml(p.category || p.unit || "") : ("SKU: " + escapeHtml(p.sku || "—"));
         const pack = isService ? escapeHtml(p.unit || "") : (out ? "Out of stock" : (p.stock_qty + " " + (p.unit || "pcs")));
         return (
             '<article class="pos-card" data-id="' + p.id + '">' +
-            '<div class="pos-card-icon">' + img + "</div>" +
-            "<h3>" + escapeHtml(p.name) + "</h3>" +
+            '<div class="pos-thumb-wrap">' + thumbHtml(p, isService) + "</div>" +
+            "<h3>" + escapeHtml(p.name || "Untitled") + "</h3>" +
             '<div class="pos-sku">' + meta + "</div>" +
             '<div class="d-flex justify-content-between align-items-baseline">' +
             '<span class="pos-price">' + money(p.price) + "</span>" +

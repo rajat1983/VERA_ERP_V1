@@ -29,7 +29,6 @@ def _product_payload(tenant_id, sku):
         "product_type": "finished_goods",
         "category": None,
         "description": None,
-        "notes": None,
         "status": "active",
     }
 

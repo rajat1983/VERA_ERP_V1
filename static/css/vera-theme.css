@@ -108,12 +108,17 @@ html, body {
 .app-content {
   flex: 1;
   min-width: 0;
+  min-height: 100vh;
   display: flex;
   flex-direction: column;
   background: var(--vera-bg);
 }
 
 .app-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 1030;
+  flex-shrink: 0;
   background: var(--vera-surface);
   border-bottom: 1px solid var(--vera-border);
   padding: 12px 24px;
@@ -126,15 +131,28 @@ html, body {
 }
 
 .app-main {
-  padding: 20px 24px 40px;
-  flex: 1;
+  padding: 20px 24px 24px;
+  flex: 1 1 auto;
+}
+
+.app-footer {
+  flex-shrink: 0;
+  margin-top: auto;
+  background: var(--vera-surface);
+  border-top: 1px solid var(--vera-border);
+  padding: 12px 24px;
+}
+
+.app-footer p {
+  margin: 0;
 }
 
 @media (max-width: 991.98px) {
   .app-main {
     padding: 12px 12px 28px;
   }
-  .app-topbar {
+  .app-topbar,
+  .app-footer {
     padding: 10px 12px;
   }
 }
@@ -194,6 +212,7 @@ html, body {
   .app-sidebar-desktop,
   .app-offcanvas,
   .app-topbar,
+  .app-footer,
   .no-print,
   .skip-link {
     display: none !important;
@@ -509,5 +528,27 @@ html {
 .customer-suggest-add.is-highlighted {
   background: #eff6ff;
   color: var(--vera-primary);
+}
+
+.plan-edit .page-header {
+  margin-bottom: 12px;
+}
+
+.plan-edit .page-header h1 {
+  font-size: 1.2rem;
+}
+
+.plan-edit .page-card-title {
+  padding: 8px 12px;
+  font-size: 0.88rem;
+}
+
+.plan-edit .page-card > .card-body {
+  padding: 12px;
+}
+
+.plan-edit .form-label {
+  margin-bottom: 0.2rem;
+  font-size: 0.8rem;
 }
 

@@ -1,3 +1,5 @@
+import re
+
 from db import get_db_connection
 from utils.tenant import current_tenant_id
 
@@ -168,13 +170,12 @@ def add_product(data):
                 product_type,
                 category,
                 description,
-                notes,
                 status
             )
             VALUES
             (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
             )
         """, (
 
@@ -194,15 +195,14 @@ def add_product(data):
             _num(data.get("low_stock_threshold"), 0),
             data.get("tax_rate") or 0,
             _blank(data.get("hsn_code")),
-            data.get("unit") or "pcs",
-            data.get("product_type") or "finished_goods",
+            ensure_unit(data.get("unit")) or "pcs",
+            resolve_product_type(data.get("product_type")),
             _blank(data.get("category")),
             _blank(data.get("description")),
-            _blank(data.get("notes")),
             data["status"]
 
         ))
-        ensure_category(data.get("category"), _tid(data.get("tenant_id")))
+        ensure_category(data.get("category"))
 
         conn.commit()
 
@@ -269,7 +269,6 @@ def update_product(id, data):
             product_type=%s,
             category=%s,
             description=%s,
-            notes=%s,
             status=%s
         WHERE id=%s AND tenant_id=%s
     """, (
@@ -287,19 +286,18 @@ def update_product(id, data):
         _num(data.get("low_stock_threshold"), 0),
         data.get("tax_rate") or 0,
         _blank(data.get("hsn_code")),
-        data.get("unit") or "pcs",
-        data.get("product_type") or "finished_goods",
+        ensure_unit(data.get("unit")) or "pcs",
+        resolve_product_type(data.get("product_type")),
         _blank(data.get("category")),
         _blank(data.get("description")),
-        _blank(data.get("notes")),
         data["status"],
         id,
-        _tid(data.get("tenant_id")),
+        _tid(),
     ))
     conn.commit()
     cur.close()
     conn.close()
-    ensure_category(data.get("category"), _tid(data.get("tenant_id")))
+    ensure_category(data.get("category"))
     return True
 
 
@@ -444,6 +442,46 @@ def product_name_exists(name, exclude_id=None):
     return product is not None
 
 
+def sku_exists(sku):
+    sku = (sku or "").strip()
+    if not sku:
+        return False
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT id FROM products
+        WHERE tenant_id=%s AND LOWER(sku)=LOWER(%s)
+        LIMIT 1
+        """,
+        (_tid(), sku),
+    )
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+    return row is not None
+
+
+def barcode_exists(barcode):
+    barcode = (barcode or "").strip()
+    if not barcode:
+        return False
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT id FROM products
+        WHERE tenant_id=%s AND barcode=%s
+        LIMIT 1
+        """,
+        (_tid(), barcode),
+    )
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+    return row is not None
+
+
 def search_categories(q=""):
     conn = get_db_connection()
     cur = conn.cursor()
@@ -509,6 +547,194 @@ def add_category(name, tenant_id=None):
     cur.close()
     conn.close()
     return {"id": category_id, "name": name}
+
+
+def _slug(name):
+    slug = re.sub(r"[^a-z0-9]+", "_", (name or "").strip().lower()).strip("_")
+    return (slug or "type")[:40]
+
+
+def search_units(q=""):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    q = (q or "").strip()
+    if q:
+        cur.execute(
+            """
+            SELECT id, name FROM product_units
+            WHERE tenant_id=%s AND name LIKE %s
+            ORDER BY name
+            LIMIT 20
+            """,
+            (_tid(), f"%{q}%"),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id, name FROM product_units
+            WHERE tenant_id=%s
+            ORDER BY name
+            LIMIT 50
+            """,
+            (_tid(),),
+        )
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return rows
+
+
+def add_unit(name):
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Unit name is required.")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT id, name FROM product_units WHERE tenant_id=%s AND LOWER(name)=LOWER(%s) LIMIT 1",
+            (_tid(), name),
+        )
+        row = cur.fetchone()
+        if row:
+            return row
+        cur.execute(
+            "INSERT INTO product_units (tenant_id, name) VALUES (%s, %s)",
+            (_tid(), name),
+        )
+        conn.commit()
+        return {"id": cur.lastrowid, "name": name}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def ensure_unit(name):
+    name = (name or "").strip()
+    if not name:
+        return None
+    return add_unit(name)["name"]
+
+
+def search_types(q=""):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    q = (q or "").strip()
+    if q:
+        cur.execute(
+            """
+            SELECT id, name, code FROM product_types
+            WHERE tenant_id=%s AND (name LIKE %s OR code LIKE %s)
+            ORDER BY name
+            LIMIT 20
+            """,
+            (_tid(), f"%{q}%", f"%{q}%"),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id, name, code FROM product_types
+            WHERE tenant_id=%s
+            ORDER BY name
+            LIMIT 50
+            """,
+            (_tid(),),
+        )
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return rows
+
+
+def type_display_name(code):
+    code = (code or "").strip()
+    if not code:
+        return ""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT name FROM product_types
+        WHERE tenant_id=%s AND code=%s
+        LIMIT 1
+        """,
+        (_tid(), code),
+    )
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+    return (row["name"] if row else code)
+
+
+def add_type(name):
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Product type is required.")
+    code = _slug(name)
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT id, name, code FROM product_types
+            WHERE tenant_id=%s AND (LOWER(name)=LOWER(%s) OR code=%s)
+            LIMIT 1
+            """,
+            (_tid(), name, code),
+        )
+        row = cur.fetchone()
+        if row:
+            return row
+        suffix = 2
+        unique_code = code
+        while True:
+            cur.execute(
+                "SELECT id FROM product_types WHERE tenant_id=%s AND code=%s LIMIT 1",
+                (_tid(), unique_code),
+            )
+            if not cur.fetchone():
+                break
+            unique_code = ("%s_%s" % (code[:36], suffix))[:40]
+            suffix += 1
+        cur.execute(
+            "INSERT INTO product_types (tenant_id, name, code) VALUES (%s, %s, %s)",
+            (_tid(), name, unique_code),
+        )
+        conn.commit()
+        return {"id": cur.lastrowid, "name": name, "code": unique_code}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def resolve_product_type(value):
+    value = (value or "").strip()
+    if not value:
+        return "finished_goods"
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT code FROM product_types
+            WHERE tenant_id=%s AND (code=%s OR LOWER(name)=LOWER(%s))
+            LIMIT 1
+            """,
+            (_tid(), value, value),
+        )
+        row = cur.fetchone()
+        if row:
+            return row["code"]
+    finally:
+        cur.close()
+        conn.close()
+    return add_type(value)["code"]
 
 
 def ensure_category(name, tenant_id=None):

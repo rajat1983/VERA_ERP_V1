@@ -11,217 +11,131 @@
 </div>
 
 <div class="page-card">
-
-        <div class="card-body">
-
-            <div class="row">
-
-                <div class="col-md-6">
-
-                    <table class="table table-borderless">
-                        <div class="text-center mb-4">
-
-{% if product.image %}
-
-<img
-src="{{ url_for('static', filename='uploads/products/' + product.image) }}"
-class="img-thumbnail"
-style="max-height:220px;">
-
-{% else %}
-
- <div class="product-placeholder-large">
-
-        <i class="bi bi-box-seam"></i>
-
-        <div class="mt-2 text-muted">
-
-            No Product Image
-
+  <div class="card-body">
+    <div class="row">
+      <div class="col-md-6">
+        <div class="text-center mb-4">
+          {% if product.image %}
+          <img
+            src="{{ url_for('static', filename='uploads/products/' + product.image) }}"
+            class="img-thumbnail"
+            alt="{{ product.name }}"
+            style="max-height:220px;">
+          {% else %}
+          <div class="product-placeholder-large">
+            <i class="bi bi-box-seam"></i>
+            <div class="mt-2 text-muted">No Product Image</div>
+          </div>
+          {% endif %}
         </div>
-
+        <table class="table table-borderless">
+          <tr>
+            <th width="40%">Vendor</th>
+            <td>{{ product.vendor_name or '—' }}</td>
+          </tr>
+          <tr>
+            <th>Product Name</th>
+            <td>{{ product.name }}</td>
+          </tr>
+          <tr>
+            <th>Short name</th>
+            <td>{{ product.short_name or '—' }}</td>
+          </tr>
+          <tr>
+            <th>Brand</th>
+            <td>{{ product.brand or '—' }}</td>
+          </tr>
+          <tr>
+            <th>Category</th>
+            <td>{{ product.category or '—' }}</td>
+          </tr>
+          <tr>
+            <th>Product type</th>
+            <td>{{ product.product_type or '—' }}</td>
+          </tr>
+          <tr>
+            <th>SKU</th>
+            <td>{{ product.sku }}</td>
+          </tr>
+          <tr>
+            <th>Barcode</th>
+            <td>{{ product.barcode or '—' }}</td>
+          </tr>
+          <tr>
+            <th>Status</th>
+            <td>
+              {% if product.status == "active" %}
+              <span class="badge bg-success">Active</span>
+              {% else %}
+              <span class="badge bg-danger">Inactive</span>
+              {% endif %}
+            </td>
+          </tr>
+        </table>
+      </div>
+      <div class="col-md-6">
+        <table class="table table-borderless">
+          <tr>
+            <th width="40%">Purchase Price</th>
+            <td>₹ {{ "%.2f"|format(product.cost_price) }}</td>
+          </tr>
+          <tr>
+            <th>Selling Price</th>
+            <td>₹ {{ "%.2f"|format(product.selling_price) }}</td>
+          </tr>
+          <tr>
+            <th>MRP</th>
+            <td>{% if product.mrp is not none %}₹ {{ "%.2f"|format(product.mrp) }}{% else %}—{% endif %}</td>
+          </tr>
+          <tr>
+            <th>Current Stock</th>
+            <td>
+              {% if product.stock_qty <= product.reorder_level %}
+              <span class="badge bg-danger">{{ product.stock_qty }}</span>
+              {% else %}
+              <span class="badge bg-success">{{ product.stock_qty }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          <tr>
+            <th>Reorder Level</th>
+            <td>{{ product.reorder_level }}</td>
+          </tr>
+          <tr>
+            <th>Minimum Stock</th>
+            <td>{{ product.low_stock_threshold or 0 }}</td>
+          </tr>
+          <tr>
+            <th>Unit</th>
+            <td>{{ product.unit or 'pcs' }}</td>
+          </tr>
+          <tr>
+            <th>Description</th>
+            <td>{{ product.description or '—' }}</td>
+          </tr>
+        </table>
+      </div>
     </div>
 
-{% endif %}
+    <hr>
 
-</div>
-                        <tr>
-                            <th width="40%">Vendor</th>
-                            <td>{{ product.vendor_name }}</td>
-                        </tr>
-
-                        <tr>
-                            <th>Product Name</th>
-                            <td>{{ product.name }}</td>
-                        </tr>
-                        <tr>
-                            <th>Short name</th>
-                            <td>{{ product.short_name or '—' }}</td>
-                        </tr>
-                        <tr>
-                            <th>Brand</th>
-                            <td>{{ product.brand or '—' }}</td>
-                        </tr>
-                        <tr>
-                            <th>Category</th>
-                            <td>{{ product.category or '—' }}</td>
-                        </tr>
-                        <tr>
-                            <th>SKU</th>
-                            <td>{{ product.sku }}</td>
-                        </tr>
-                        <tr>
-                            <th>Barcode</th>
-                            <td>{{ product.barcode or '—' }}</td>
-                        </tr>
-
-                        <tr>
-                            <th>Status</th>
-
-                            <td>
-
-                                {% if product.status == "active" %}
-
-                                    <span class="badge bg-success">
-
-                                        Active
-
-                                    </span>
-
-                                {% else %}
-
-                                    <span class="badge bg-danger">
-
-                                        Inactive
-
-                                    </span>
-
-                                {% endif %}
-
-                            </td>
-
-                        </tr>
-
-                    </table>
-
-                </div>
-
-                <div class="col-md-6">
-
-                    <table class="table table-borderless">
-
-                        <tr>
-                            <th width="40%">Purchase Price</th>
-                            <td>₹ {{ "%.2f"|format(product.cost_price) }}</td>
-                        </tr>
-
-                        <tr>
-                            <th>Selling Price</th>
-                            <td>₹ {{ "%.2f"|format(product.selling_price) }}</td>
-                        </tr>
-                        <tr>
-                            <th>MRP</th>
-                            <td>{% if product.mrp is not none %}₹ {{ "%.2f"|format(product.mrp) }}{% else %}—{% endif %}</td>
-                        </tr>
-
-                        <tr>
-                            <th>Current Stock</th>
-
-                            <td>
-
-                                {% if product.stock_qty <= product.reorder_level %}
-
-                                    <span class="badge bg-danger">
-
-                                        {{ product.stock_qty }}
-
-                                    </span>
-
-                                {% else %}
-
-                                    <span class="badge bg-success">
-
-                                        {{ product.stock_qty }}
-
-                                    </span>
-
-                                {% endif %}
-
-                            </td>
-
-                        </tr>
-
-                        <tr>
-                            <th>Reorder Level</th>
-                            <td>{{ product.reorder_level }}</td>
-                        </tr>
-                        <tr>
-                            <th>Minimum Stock</th>
-                            <td>{{ product.low_stock_threshold or 0 }}</td>
-                        </tr>
-                        <tr>
-                            <th>Unit</th>
-                            <td>{{ product.unit or 'pcs' }}</td>
-                        </tr>
-                        <tr>
-                            <th>Description</th>
-                            <td>{{ product.description or '—' }}</td>
-                        </tr>
-                        <tr>
-                            <th>Notes</th>
-                            <td>{{ product.notes or '—' }}</td>
-                        </tr>
-
-                    </table>
-
-                </div>
-
-            </div>
-
-            <hr>
-
-            <div class="alert alert-info">
-
-                <strong>Coming Soon</strong>
-
-                <ul class="mb-0 mt-2">
-
-                    <li>Purchase History</li>
-
-                    <li>Sales History</li>
-
-                    <li>Stock Movement</li>
-
-                    <li>Price History</li>
-
-                </ul>
-
-            </div>
-
-            <div class="text-end">
-
-                {% if can('edit', 'product') %}
-                <a href="/products/edit/{{ product.id }}"
-                class="btn btn-warning">
-
-                    Edit
-
-                </a>
-                {% endif %}
-
-                <a href="{{ back_href }}"
-                class="btn btn-secondary">
-
-                    {{ back_label }}
-
-                </a>
-
-            </div>
-
-        </div>
-
+    <div class="alert alert-info">
+      <strong>Coming Soon</strong>
+      <ul class="mb-0 mt-2">
+        <li>Purchase History</li>
+        <li>Sales History</li>
+        <li>Stock Movement</li>
+        <li>Price History</li>
+      </ul>
     </div>
 
+    <div class="text-end">
+      {% if can('edit', 'product') %}
+      <a href="/products/edit/{{ product.id }}" class="btn btn-warning">Edit</a>
+      {% endif %}
+      <a href="{{ back_href }}" class="btn btn-secondary">{{ back_label }}</a>
+    </div>
+  </div>
 </div>
 
 {% endblock %}

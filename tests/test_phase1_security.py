@@ -45,6 +45,8 @@ def _cleanup():
                 "stock_movements",
                 "products",
                 "product_categories",
+                "product_units",
+                "product_types",
                 "customers",
                 "vendors",
                 "users",
