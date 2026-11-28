@@ -19,8 +19,8 @@ web_environment:
   - SECRET_KEY=ddev-local-only-not-for-production
   - MAIL_SERVER=127.0.0.1
   - MAIL_PORT=1025
-  - PLATFORM_BOOTSTRAP_EMAIL=platform@vera-erp.local
-  - PLATFORM_BOOTSTRAP_PASSWORD=platform123
+  # PLATFORM_BOOTSTRAP_* belongs in gitignored .ddev/config.local.yaml
+  # Copy .ddev/config.local.yaml.example, set a unique password, then ddev restart.
 corepack_enable: false
 web_extra_exposed_ports:
     - name: flask

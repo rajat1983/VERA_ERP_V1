@@ -214,7 +214,36 @@ def shop_status(id):
 
 @platform_bp.route("/settings", methods=["GET", "POST"])
 def settings():
+    account = platform_user_model.get_by_id(session.get("platform_user_id"))
     if request.method == "POST":
+        intent = (request.form.get("intent") or "settings").strip()
+        if intent == "password":
+            try:
+                platform_user_model.change_own_password(
+                    session.get("platform_user_id"),
+                    request.form.get("current_password"),
+                    request.form.get("new_password"),
+                    request.form.get("confirm_password"),
+                )
+                write_audit("UPDATE", "platform", "user", session.get("platform_user_id"), "password")
+                flash("Super Admin password updated.", "success")
+            except ValueError as exc:
+                flash(str(exc), "danger")
+            return redirect(url_for("platform.settings"))
+        if intent == "account":
+            try:
+                saved = platform_user_model.set_login_email(
+                    session.get("platform_user_id"),
+                    request.form.get("email"),
+                )
+                if saved:
+                    session["platform_email"] = saved["email"]
+                    session["full_name"] = saved.get("full_name") or saved["email"]
+                write_audit("UPDATE", "platform", "user", session.get("platform_user_id"), "email")
+                flash("Super Admin email updated.", "success")
+            except ValueError as exc:
+                flash(str(exc), "danger")
+            return redirect(url_for("platform.settings"))
         platform_settings_model.save(
             {
                 "default_grace_days": request.form.get("default_grace_days") or "7",
@@ -227,4 +256,8 @@ def settings():
         )
         flash("Platform settings saved.", "success")
         return redirect(url_for("platform.settings"))
-    return render_template("platform/settings.html", settings=platform_settings_model.get_all())
+    return render_template(
+        "platform/settings.html",
+        settings=platform_settings_model.get_all(),
+        account=account,
+    )

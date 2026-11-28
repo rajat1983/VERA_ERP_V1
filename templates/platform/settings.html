@@ -10,6 +10,7 @@
 </div>
 <form method="post" class="page-card" style="max-width: 36rem;">
   {{ csrf_input() }}
+  <input type="hidden" name="intent" value="settings">
   <div class="card-body">
     <div class="mb-3">
       <label class="form-label" for="default_grace_days">Grace days after expiry</label>
@@ -39,4 +40,37 @@
     <button class="btn btn-primary" type="submit">Save</button>
   </div>
 </form>
+
+<div class="page-card mt-4" style="max-width: 36rem;">
+  <div class="page-card-title">Super Admin account</div>
+  <div class="card-body">
+    <p class="text-muted small">Sign in at <code>/platform/login</code> with this email. Change the password here whenever you need to.</p>
+    <form method="post" class="mb-4">
+      {{ csrf_input() }}
+      <input type="hidden" name="intent" value="account">
+      <div class="mb-3">
+        <label class="form-label" for="email">Email</label>
+        <input class="form-control" id="email" name="email" type="email" required value="{{ account.email if account else '' }}">
+      </div>
+      <button class="btn btn-outline-primary" type="submit">Update email</button>
+    </form>
+    <form method="post">
+      {{ csrf_input() }}
+      <input type="hidden" name="intent" value="password">
+      <div class="mb-3">
+        <label class="form-label" for="current_password">Current password</label>
+        <input class="form-control" id="current_password" name="current_password" type="password" required autocomplete="current-password">
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="new_password">New password</label>
+        <input class="form-control" id="new_password" name="new_password" type="password" required minlength="8" autocomplete="new-password">
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="confirm_password">Confirm new password</label>
+        <input class="form-control" id="confirm_password" name="confirm_password" type="password" required minlength="8" autocomplete="new-password">
+      </div>
+      <button class="btn btn-primary" type="submit">Update password</button>
+    </form>
+  </div>
+</div>
 {% endblock %}

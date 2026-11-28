@@ -19,6 +19,7 @@ rebuild.log
 
 # DDEV
 .ddev.zip
+.ddev/config.local.yaml
 .ddev/traefik/certs/*.key
 *.pem
 *.key
