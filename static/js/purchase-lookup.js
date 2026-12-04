@@ -23,6 +23,34 @@
         return name || "";
     }
 
+    function suggestPanel() {
+        let el = document.getElementById("purchase-suggest-panel");
+        if (!el) {
+            el = document.createElement("div");
+            el.id = "purchase-suggest-panel";
+            el.className = "customer-suggest purchase-suggest-panel";
+            el.setAttribute("role", "listbox");
+            el.hidden = true;
+            document.body.appendChild(el);
+        }
+        return el;
+    }
+
+    function placeSuggestPanel(anchor) {
+        const panel = suggestPanel();
+        const rect = anchor.getBoundingClientRect();
+        const width = Math.max(rect.width, 260);
+        let left = rect.left;
+        if (left + width > window.innerWidth - 8) {
+            left = Math.max(8, window.innerWidth - width - 8);
+        }
+        panel.style.left = left + "px";
+        panel.style.top = (rect.bottom + 4) + "px";
+        panel.style.width = width + "px";
+        panel.hidden = false;
+        return panel;
+    }
+
     function parseJson(res) {
         return res.text().then(function (raw) {
             var body = {};
@@ -332,8 +360,7 @@
     function bindProductRow(row) {
         const search = row.querySelector(".product-search");
         const hidden = row.querySelector(".product");
-        const results = row.querySelector(".product-results");
-        if (!search || !hidden || !results || search.dataset.bound === "1") {
+        if (!search || !hidden || search.dataset.bound === "1") {
             return;
         }
         search.dataset.bound = "1";
@@ -344,16 +371,25 @@
         let activeIndex = -1;
         let selectedLock = !!hidden.value;
 
+        function panelIsMine() {
+            const panel = suggestPanel();
+            return panel._owner === search && !panel.hidden;
+        }
+
         function hideResults() {
-            results.hidden = true;
-            results.innerHTML = "";
+            const panel = suggestPanel();
+            if (panel._owner === search) {
+                panel.hidden = true;
+                panel.innerHTML = "";
+                panel._owner = null;
+            }
             search.setAttribute("aria-expanded", "false");
             activeIndex = -1;
             items = [];
         }
 
         function highlight() {
-            results.querySelectorAll("[data-suggest-index]").forEach(function (el, i) {
+            suggestPanel().querySelectorAll("[data-suggest-index]").forEach(function (el, i) {
                 el.classList.toggle("is-highlighted", i === activeIndex);
             });
         }
@@ -379,7 +415,9 @@
         }
 
         function render(query, matches) {
-            results.innerHTML = "";
+            const panel = placeSuggestPanel(search);
+            panel._owner = search;
+            panel.innerHTML = "";
             items = matches || [];
             items.forEach(function (rowItem, index) {
                 const btn = document.createElement("button");
@@ -393,7 +431,7 @@
                     e.preventDefault();
                     selectProduct(rowItem);
                 });
-                results.appendChild(btn);
+                panel.appendChild(btn);
             });
             const add = document.createElement("button");
             add.type = "button";
@@ -404,9 +442,8 @@
                 e.preventDefault();
                 openAddModal(query);
             });
-            results.appendChild(add);
+            panel.appendChild(add);
             items = items.concat([{ type: "add" }]);
-            results.hidden = false;
             search.setAttribute("aria-expanded", "true");
             activeIndex = matches && matches.length ? 0 : items.length - 1;
             highlight();
@@ -414,12 +451,23 @@
 
         function fetchMatches(query) {
             latestQuery = query;
-            results.hidden = false;
-            results.innerHTML = "<div class='customer-suggest-item text-muted'>Searching…</div>";
+            const panel = placeSuggestPanel(search);
+            panel._owner = search;
+            panel.innerHTML = "<div class='customer-suggest-item text-muted'>Searching…</div>";
             fetch("/product-search?q=" + encodeURIComponent(query), {
                 headers: { Accept: "application/json" }
             })
-                .then(function (res) { return res.json(); })
+                .then(function (res) {
+                    return res.text().then(function (raw) {
+                        var data = [];
+                        try {
+                            data = raw ? JSON.parse(raw) : [];
+                        } catch (err) {
+                            data = [];
+                        }
+                        return data;
+                    });
+                })
                 .then(function (data) {
                     if (query !== latestQuery) {
                         return;
@@ -456,7 +504,7 @@
         });
 
         search.addEventListener("keydown", function (e) {
-            if (results.hidden) {
+            if (!panelIsMine()) {
                 return;
             }
             const max = items.length - 1;
@@ -516,12 +564,17 @@
             const name = ((document.getElementById("quick_product_name") || {}).value || "").trim();
             const category = ((document.getElementById("category") || {}).value || "").trim();
             const unit = ((document.getElementById("unit") || {}).value || "").trim();
+            const productType = ((document.getElementById("product_type") || {}).value || "").trim();
             if (!name) {
                 showAlert(alertEl, "warning", "Product name is required.");
                 return;
             }
             if (!category) {
                 showAlert(alertEl, "warning", "Category is required.");
+                return;
+            }
+            if (!productType) {
+                showAlert(alertEl, "warning", "Product type is required.");
                 return;
             }
             if (!unit) {
@@ -539,7 +592,7 @@
                 body: JSON.stringify({
                     name: name,
                     short_name: ((document.getElementById("quick_product_short_name") || {}).value || "").trim(),
-                    brand: ((document.getElementById("quick_product_brand") || {}).value || "").trim(),
+                    brand: ((document.getElementById("brand") || {}).value || "").trim(),
                     category: category,
                     product_type: ((document.getElementById("product_type") || {}).value || "finished_goods"),
                     unit: unit,
@@ -577,9 +630,27 @@
         });
     }
 
-    document.addEventListener("DOMContentLoaded", function () {
+    function boot() {
         initVendorCombobox();
         initProductComboboxes();
         initProductSave();
-    });
+        window.addEventListener("scroll", function () {
+            const panel = document.getElementById("purchase-suggest-panel");
+            if (panel && !panel.hidden && panel._owner) {
+                placeSuggestPanel(panel._owner);
+            }
+        }, true);
+        window.addEventListener("resize", function () {
+            const panel = document.getElementById("purchase-suggest-panel");
+            if (panel && !panel.hidden && panel._owner) {
+                placeSuggestPanel(panel._owner);
+            }
+        });
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", boot);
+    } else {
+        boot();
+    }
 })();

@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Product masters — VERA ERP{% endblock %}
+{% block page_title %}Product masters{% endblock %}
+{% block content %}
+
+<div class="page-header">
+  <div>
+    <h1>Product masters</h1>
+    <p>Units, categories, product types and brands for this shop only. Other shops keep their own lists.</p>
+  </div>
+</div>
+
+{% macro master_panel(kind, title, rows, placeholder, extra_col=none) %}
+  <div class="page-card">
+    <div class="page-card-title">{{ title }}</div>
+    <div class="card-body">
+      {% if can('create', 'product') %}
+      <form method="POST" action="{{ url_for('product.masters_add', kind=kind) }}" class="row g-2 align-items-end mb-3">
+        {{ csrf_input() }}
+        <div class="col-sm">
+          <label class="form-label small mb-1" for="add-{{ kind }}">New {{ title|lower }}</label>
+          <input type="text" name="name" id="add-{{ kind }}" class="form-control form-control-sm" maxlength="80" placeholder="{{ placeholder }}" required>
+        </div>
+        <div class="col-sm-auto">
+          <button type="submit" class="btn btn-sm btn-primary">Add</button>
+        </div>
+      </form>
+      {% endif %}
+      <input type="search" class="form-control form-control-sm mb-2 master-filter" data-table="table-{{ kind }}" placeholder="Filter {{ title|lower }}">
+      <div class="table-responsive">
+        <table class="table vera-table align-middle mb-0" id="table-{{ kind }}">
+          <thead>
+            <tr>
+              <th>Name</th>
+              {% if extra_col %}<th>{{ extra_col }}</th>{% endif %}
+              <th class="text-end">Used</th>
+              <th class="table-actions"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+            <tr>
+              <td>
+                {% if can('edit', 'product') %}
+                <form method="POST" action="{{ url_for('product.masters_update', kind=kind, item_id=row.id) }}" class="d-flex gap-2">
+                  {{ csrf_input() }}
+                  <input type="text" name="name" class="form-control form-control-sm" maxlength="80" value="{{ row.name }}" required>
+                  <button type="submit" class="btn btn-sm btn-outline-primary">Save</button>
+                </form>
+                {% else %}
+                {{ row.name }}
+                {% endif %}
+              </td>
+              {% if extra_col %}
+              <td><code>{{ row.code }}</code></td>
+              {% endif %}
+              <td class="text-end">{{ row.used_count or 0 }}</td>
+              <td class="text-end table-actions">
+                {% if can('delete', 'product') %}
+                <form method="POST" action="{{ url_for('product.masters_delete', kind=kind, item_id=row.id) }}" class="d-inline" onsubmit="return confirm('Delete this {{ title|lower }}?');">
+                  {{ csrf_input() }}
+                  <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete" {% if row.used_count %}disabled{% endif %}>
+                    <i class="bi bi-trash"></i>
+                  </button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+            {% else %}
+            <tr>
+              <td colspan="{{ 4 if extra_col else 3 }}" class="text-muted">No {{ title|lower }} yet.</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+{% endmacro %}
+
+<ul class="nav nav-tabs mb-3" role="tablist">
+  <li class="nav-item" role="presentation">
+    <button class="nav-link active" id="btn-tab-units" data-bs-toggle="tab" data-bs-target="#tab-units" type="button" role="tab">Units</button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" id="btn-tab-categories" data-bs-toggle="tab" data-bs-target="#tab-categories" type="button" role="tab">Categories</button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" id="btn-tab-types" data-bs-toggle="tab" data-bs-target="#tab-types" type="button" role="tab">Product types</button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" id="btn-tab-brands" data-bs-toggle="tab" data-bs-target="#tab-brands" type="button" role="tab">Brands</button>
+  </li>
+</ul>
+
+<div class="tab-content">
+  <div class="tab-pane fade show active" id="tab-units" role="tabpanel">
+    {{ master_panel('units', 'Units', units, 'e.g. strip, bottle') }}
+  </div>
+  <div class="tab-pane fade" id="tab-categories" role="tabpanel">
+    {{ master_panel('categories', 'Categories', categories, 'e.g. Antibiotic') }}
+  </div>
+  <div class="tab-pane fade" id="tab-types" role="tabpanel">
+    {{ master_panel('types', 'Product types', types, 'e.g. Finished goods', extra_col='Code') }}
+  </div>
+  <div class="tab-pane fade" id="tab-brands" role="tabpanel">
+    {{ master_panel('brands', 'Brands', brands, 'e.g. Dabur') }}
+  </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+  document.querySelectorAll(".master-filter").forEach(function (input) {
+    input.addEventListener("input", function () {
+      const q = input.value.trim().toLowerCase();
+      const table = document.getElementById(input.getAttribute("data-table"));
+      if (!table) return;
+      table.querySelectorAll("tbody tr").forEach(function (row) {
+        row.hidden = q && row.innerText.toLowerCase().indexOf(q) === -1;
+      });
+    });
+  });
+  const hash = (location.hash || "").replace("#", "");
+  if (hash) {
+    const trigger = document.getElementById("btn-" + hash);
+    if (trigger && window.bootstrap) {
+      window.bootstrap.Tab.getOrCreateInstance(trigger).show();
+    }
+  }
+</script>
+{% endblock %}

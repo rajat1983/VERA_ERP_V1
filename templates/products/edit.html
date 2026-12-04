@@ -156,8 +156,12 @@
                                         <input type="text" name="short_name" class="form-control" maxlength="80" value="{{ product.short_name or '' }}">
                                     </div>
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label">Brand</label>
-                                        <input type="text" name="brand" class="form-control" maxlength="80" value="{{ product.brand or '' }}">
+                                        <label class="form-label" for="brand_search">Brand</label>
+                                        <div class="customer-combobox position-relative">
+                                          <input type="hidden" name="brand" id="brand" value="{{ product.brand or '' }}">
+                                          <input type="text" id="brand_search" class="form-control" value="{{ product.brand or '' }}" placeholder="Search brand" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brand_results">
+                                          <div id="brand_results" class="customer-suggest" hidden role="listbox"></div>
+                                        </div>
                                     </div>
                                     <div class="col-md-6 mb-3">
                                         <label class="form-label" for="category_search">Category <span class="text-danger">*</span></label>

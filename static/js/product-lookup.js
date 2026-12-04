@@ -41,6 +41,8 @@
             if (!window.Swal) {
                 return;
             }
+            const parentModal = document.getElementById("quickProductModal");
+            const insideModal = parentModal && parentModal.classList.contains("show");
             Swal.fire({
                 title: "Add " + opts.noun,
                 input: "text",
@@ -48,6 +50,23 @@
                 inputPlaceholder: opts.noun + " name",
                 showCancelButton: true,
                 confirmButtonText: "Save",
+                heightAuto: false,
+                allowEnterKey: true,
+                target: insideModal ? parentModal : "body",
+                didOpen: function () {
+                    const input = Swal.getInput();
+                    if (!input) {
+                        return;
+                    }
+                    input.removeAttribute("disabled");
+                    input.removeAttribute("readonly");
+                    input.removeAttribute("aria-hidden");
+                    input.tabIndex = 0;
+                    setTimeout(function () {
+                        input.focus();
+                        input.select();
+                    }, 50);
+                },
                 preConfirm: function (value) {
                     const name = (value || "").trim();
                     if (!name) {
@@ -202,6 +221,16 @@
         addUrl: "/products/types/quick-add",
         noun: "product type",
         valueKey: "code",
+        displayKey: "name"
+    });
+    bindLookup({
+        searchId: "brand_search",
+        hiddenId: "brand",
+        resultsId: "brand_results",
+        listUrl: "/products/brands",
+        addUrl: "/products/brands/quick-add",
+        noun: "brand",
+        valueKey: "name",
         displayKey: "name"
     });
 })();

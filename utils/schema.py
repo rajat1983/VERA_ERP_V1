@@ -503,6 +503,7 @@ _TENANT_TABLES = (
     "product_categories",
     "product_units",
     "product_types",
+    "product_brands",
     "customers",
     "vendors",
     "services",
@@ -528,6 +529,7 @@ _LOOKUP_TENANT_TABLES = {
     "product_units",
     "product_types",
     "product_categories",
+    "product_brands",
     "service_categories",
 }
 
@@ -633,7 +635,11 @@ def _ensure_tenants(cur):
     else:
         default_id = default["id"]
 
-    apply_tenant_id_mapping(cur, default_id)
+    from utils.schema_versions import TENANT_ID_MAPPING, ensure_versions_table, is_applied
+
+    ensure_versions_table(cur)
+    if not is_applied(cur, TENANT_ID_MAPPING):
+        apply_tenant_id_mapping(cur, default_id)
     for table in _TENANT_TABLES:
         if not _has_table(cur, table):
             continue
@@ -879,6 +885,28 @@ def _ensure_product_lookups(cur):
             SELECT DISTINCT tenant_id, TRIM(product_type), TRIM(product_type)
             FROM products
             WHERE product_type IS NOT NULL AND TRIM(product_type) <> ''
+            """
+        )
+    if not _has_table(cur, "product_brands"):
+        cur.execute(
+            """
+            CREATE TABLE product_brands (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                name VARCHAR(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_product_brands_tenant_name (tenant_id, name),
+                KEY idx_product_brands_tenant (tenant_id)
+            )
+            """
+        )
+    if _has_table(cur, "product_brands") and _has_table(cur, "products"):
+        cur.execute(
+            """
+            INSERT IGNORE INTO product_brands (tenant_id, name)
+            SELECT DISTINCT tenant_id, TRIM(brand)
+            FROM products
+            WHERE brand IS NOT NULL AND TRIM(brand) <> ''
             """
         )
 

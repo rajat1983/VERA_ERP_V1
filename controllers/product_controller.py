@@ -38,8 +38,8 @@ def _product_form_data(image_name):
         "low_stock_threshold": request.form.get("low_stock_threshold") or 0,
         "tax_rate": request.form.get("tax_rate") or 0,
         "hsn_code": request.form.get("hsn_code"),
-        "unit": request.form.get("unit") or "pcs",
-        "product_type": request.form.get("product_type") or "finished_goods",
+        "unit": request.form.get("unit") or "",
+        "product_type": request.form.get("product_type") or "",
         "category": request.form.get("category"),
         "description": request.form.get("description"),
         "status": request.form.get("status"),
@@ -87,6 +87,21 @@ def add_product():
             # Prepare Data
             # -----------------------------
             data = _product_form_data(image_name)
+
+            if not (data.get("unit") or "").strip():
+                flash("Unit is required.", "danger")
+                return render_template(
+                    "products/add.html",
+                    vendors=vendors,
+                    product_code=product_code,
+                )
+            if not (data.get("product_type") or "").strip():
+                flash("Product type is required.", "danger")
+                return render_template(
+                    "products/add.html",
+                    vendors=vendors,
+                    product_code=product_code,
+                )
 
             # -----------------------------
             # Duplicate Validation
@@ -286,6 +301,119 @@ def quick_add_type():
         return jsonify(ok=False, error=str(ex)), 400
     return jsonify(ok=True, id=row["id"], name=row["name"], code=row["code"])
 
+
+@product_bp.route("/products/brands")
+def brands():
+    q = request.args.get("q", "")
+    return jsonify(product_model.search_brands(q))
+
+
+@product_bp.route("/products/brands/quick-add", methods=["POST"])
+def quick_add_brand():
+    data = request.get_json(silent=True) or request.form
+    name = (data.get("name") or "").strip()
+    try:
+        row = product_model.add_brand(name)
+    except ValueError as ex:
+        return jsonify(ok=False, error=str(ex)), 400
+    return jsonify(ok=True, id=row["id"], name=row["name"])
+
+
+def _masters_redirect(tab="units"):
+    return redirect(url_for("product.masters") + "#tab-" + tab)
+
+
+def _require_product_write(action):
+    from utils.permissions import can
+
+    if not can(action, "product"):
+        abort(403)
+
+
+@product_bp.route("/products/masters")
+def masters():
+    return render_template(
+        "products/masters.html",
+        units=product_model.list_units(),
+        categories=product_model.list_categories(),
+        types=product_model.list_types(),
+        brands=product_model.list_brands(),
+    )
+
+
+@product_bp.route("/products/masters/<kind>", methods=["POST"])
+def masters_add(kind):
+    _require_product_write("create")
+    name = (request.form.get("name") or "").strip()
+    try:
+        if kind == "units":
+            existing = [
+                row for row in product_model.search_units(name)
+                if (row.get("name") or "").lower() == name.lower()
+            ]
+            if existing:
+                raise ValueError("This unit already exists.")
+            product_model.add_unit(name)
+        elif kind == "categories":
+            product_model.add_category(name)
+        elif kind == "types":
+            existing = [
+                row for row in product_model.search_types(name)
+                if (row.get("name") or "").lower() == name.lower()
+            ]
+            if existing:
+                raise ValueError("This product type already exists.")
+            product_model.add_type(name)
+        elif kind == "brands":
+            product_model.add_brand(name)
+        else:
+            abort(404)
+        flash("Saved.", "success")
+    except ValueError as ex:
+        flash(str(ex), "danger")
+    return _masters_redirect(kind)
+
+
+@product_bp.route("/products/masters/<kind>/<int:item_id>/update", methods=["POST"])
+def masters_update(kind, item_id):
+    _require_product_write("edit")
+    name = (request.form.get("name") or "").strip()
+    try:
+        if kind == "units":
+            product_model.update_unit(item_id, name)
+        elif kind == "categories":
+            product_model.update_category(item_id, name)
+        elif kind == "types":
+            product_model.update_type(item_id, name)
+        elif kind == "brands":
+            product_model.update_brand(item_id, name)
+        else:
+            abort(404)
+        flash("Updated.", "success")
+    except ValueError as ex:
+        flash(str(ex), "danger")
+    return _masters_redirect(kind)
+
+
+@product_bp.route("/products/masters/<kind>/<int:item_id>/delete", methods=["POST"])
+def masters_delete(kind, item_id):
+    _require_product_write("delete")
+    try:
+        if kind == "units":
+            product_model.delete_unit(item_id)
+        elif kind == "categories":
+            product_model.delete_category(item_id)
+        elif kind == "types":
+            product_model.delete_type(item_id)
+        elif kind == "brands":
+            product_model.delete_brand(item_id)
+        else:
+            abort(404)
+        flash("Deleted.", "success")
+    except ValueError as ex:
+        flash(str(ex), "danger")
+    return _masters_redirect(kind)
+
 @product_bp.route("/products/delete/<int:id>", methods=["POST"])
 def delete(id):
 
@@ -308,6 +436,10 @@ def _jsonable_row(row):
     for key, value in row.items():
         if isinstance(value, Decimal):
             out[key] = float(value)
+        elif isinstance(value, (bytes, bytearray)):
+            out[key] = value.decode("utf-8", "replace")
+        elif hasattr(value, "isoformat"):
+            out[key] = value.isoformat()
         else:
             out[key] = value
     return out
@@ -325,8 +457,8 @@ def api_quick_add_product():
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
     category = (data.get("category") or "").strip()
-    unit = (data.get("unit") or "pcs").strip() or "pcs"
-    product_type = (data.get("product_type") or "finished_goods").strip() or "finished_goods"
+    unit = (data.get("unit") or "").strip()
+    product_type = (data.get("product_type") or "").strip()
     status = (data.get("status") or "active").strip().lower() or "active"
     if status not in ("active", "inactive"):
         status = "active"
@@ -334,6 +466,10 @@ def api_quick_add_product():
         return jsonify(ok=False, error="Product name is required."), 400
     if not category:
         return jsonify(ok=False, error="Category is required."), 400
+    if not unit:
+        return jsonify(ok=False, error="Unit is required."), 400
+    if not product_type:
+        return jsonify(ok=False, error="Product type is required."), 400
     if product_model.product_name_exists(name):
         return jsonify(ok=False, error="Product name already exists."), 400
 

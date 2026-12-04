@@ -95,8 +95,12 @@
                                 <input type="text" name="short_name" class="form-control" maxlength="80">
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Brand</label>
-                                <input type="text" name="brand" class="form-control" maxlength="80">
+                                <label class="form-label" for="brand_search">Brand</label>
+                                <div class="customer-combobox position-relative">
+                                  <input type="hidden" name="brand" id="brand" value="">
+                                  <input type="text" id="brand_search" class="form-control" placeholder="Search brand" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brand_results">
+                                  <div id="brand_results" class="customer-suggest" hidden role="listbox"></div>
+                                </div>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="category_search">Category <span class="text-danger">*</span></label>
@@ -107,18 +111,18 @@
                                 </div>
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label" for="type_search">Product Type</label>
+                                <label class="form-label" for="type_search">Product Type <span class="text-danger">*</span></label>
                                 <div class="customer-combobox position-relative">
-                                  <input type="hidden" name="product_type" id="product_type" value="finished_goods">
-                                  <input type="text" id="type_search" class="form-control" value="Finished goods" placeholder="Search product type" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="type_results">
+                                  <input type="hidden" name="product_type" id="product_type" value="">
+                                  <input type="text" id="type_search" class="form-control" value="" placeholder="Search product type" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="type_results" required>
                                   <div id="type_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="unit_search">Unit <span class="text-danger">*</span></label>
                                 <div class="customer-combobox position-relative">
-                                  <input type="hidden" name="unit" id="unit" value="pcs">
-                                  <input type="text" id="unit_search" class="form-control" value="pcs" placeholder="Search unit" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="unit_results">
+                                  <input type="hidden" name="unit" id="unit" value="">
+                                  <input type="text" id="unit_search" class="form-control" value="" placeholder="Search unit" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="unit_results" required>
                                   <div id="unit_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
                             </div>

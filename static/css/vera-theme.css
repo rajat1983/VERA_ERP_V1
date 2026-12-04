@@ -732,6 +732,21 @@ html {
   overflow-x: auto;
 }
 
+.purchase-suggest-panel {
+  position: fixed;
+  z-index: 2000;
+  max-height: 280px;
+}
+
+.modal .swal2-container {
+  position: absolute;
+  z-index: 2100;
+}
+
+.swal2-container {
+  z-index: 2100 !important;
+}
+
 .purchase-items-table {
   min-width: 1120px;
   table-layout: fixed;

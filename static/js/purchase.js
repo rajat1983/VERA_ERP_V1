@@ -195,11 +195,11 @@ function bindEnterNavigation() {
         if (!row)
             return;
 
-        e.preventDefault();
-
         if (e.target.classList.contains("product-search") || e.target.id === "vendor_search") {
             return;
         }
+
+        e.preventDefault();
 
         if (e.target.classList.contains("product")) {
             row.querySelector(".qty").focus();

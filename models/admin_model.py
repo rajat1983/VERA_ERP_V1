@@ -23,6 +23,7 @@ _RESET_TABLES = _TX_TABLES + (
     "product_categories",
     "product_units",
     "product_types",
+    "product_brands",
     "services",
     "service_categories",
 )
