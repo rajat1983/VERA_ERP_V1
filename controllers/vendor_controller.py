@@ -1,3 +1,5 @@
+import re
+
 from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, abort
 from models import vendor_model
 from utils.mailer import send_email, ADMIN_EMAIL
@@ -385,23 +387,59 @@ def api_search_vendors():
 #@vendor_bp.route("/api/vendors/add/", methods=["POST"])
 @vendor_bp.route("/api/vendors/add", methods=["POST"], strict_slashes=False)
 def api_add_vendor():
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    email = (data.get("email") or "").strip()
+    phone = "".join(ch for ch in (data.get("phone") or "") if ch.isdigit())
+    gst_number = (data.get("gst_number") or "").strip().upper()
+    address = (data.get("address") or "").strip()
+    city = (data.get("city") or "").strip()
+    state = (data.get("state") or "").strip()
+    pincode = (data.get("pincode") or "").strip()
+    status = (data.get("status") or "active").strip().lower() or "active"
 
-    if not data or not data.get("name"):
-        return jsonify({"error": "Vendor name required"}), 400
+    if not name:
+        return jsonify(ok=False, error="Vendor name is required."), 400
+    if not phone or len(phone) != 10:
+        return jsonify(ok=False, error="Mobile number must contain exactly 10 digits."), 400
+    if email:
+        if not re.match(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", email):
+            return jsonify(ok=False, error="Please enter a valid email address."), 400
+    if gst_number and len(gst_number) != 15:
+        return jsonify(ok=False, error="GST number must be exactly 15 characters."), 400
+    if pincode and (not pincode.isdigit() or len(pincode) != 6):
+        return jsonify(ok=False, error="PIN code must contain exactly 6 digits."), 400
 
-    name = data["name"].strip()
-    vendor_id = vendor_model.create_vendor(name)
-    html = render_template("emails/vendor_created.html", name=name)
-    # Send to Vendor (if email exists)
-    # if email:
-    #     send_email(email, "Vendor Created", html)
-        # Send to Admin
-   # send_email(ADMIN_EMAIL, "New Vendor Created", html)
-    return jsonify({
-        "id": vendor_id,
-        "name": name
-    })
+    email_exists, phone_exists, gst_exists = vendor_model.check_duplicate_vendor(
+        email, phone, gst_number
+    )
+    if phone_exists:
+        return jsonify(ok=False, error="Mobile number already exists."), 400
+    if email_exists:
+        return jsonify(ok=False, error="Email already exists."), 400
+    if gst_exists:
+        return jsonify(ok=False, error="GST number already exists."), 400
+
+    vendor_code = vendor_model.generate_vendor_code()
+    vendor_id = vendor_model.add_vendor(
+        vendor_code,
+        name,
+        email,
+        phone,
+        gst_number,
+        address,
+        city,
+        state,
+        pincode,
+        status,
+    )
+    return jsonify(
+        ok=True,
+        id=vendor_id,
+        name=name,
+        phone=phone,
+        vendor_code=vendor_code,
+    )
     
 @vendor_bp.route("/vendors/view/<int:id>")
 def view_vendor(id):

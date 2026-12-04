@@ -118,9 +118,20 @@ function addRow() {
     const newRow = firstRow.cloneNode(true);
 
     newRow.querySelectorAll("input").forEach(input => {
-        input.value = "";
+        if (input.type !== "hidden" || input.classList.contains("product")) {
+            input.value = "";
+        }
         if (input.classList.contains("selling")) {
             input.setAttribute("data-selling-locked", "0");
+        }
+        if (input.classList.contains("product")) {
+            input.dataset.price = "";
+            input.dataset.tax = "";
+            input.dataset.mrp = "";
+            input.dataset.selling = "";
+        }
+        if (input.classList.contains("product-search")) {
+            delete input.dataset.bound;
         }
     });
 
@@ -136,13 +147,20 @@ function addRow() {
         expiry.setAttribute("min", isoToday());
         expiry.removeAttribute("data-near-acked");
     }
+    const results = newRow.querySelector(".product-results");
+    if (results) {
+        results.hidden = true;
+        results.innerHTML = "";
+    }
 
     table.appendChild(newRow);
 
     calculateTotals();
 
-    // Focus on Product dropdown
-    newRow.querySelector(".product").focus();
+    const productSearch = newRow.querySelector(".product-search");
+    if (productSearch) {
+        productSearch.focus();
+    }
 
 }
 function markupRate() {
@@ -179,6 +197,10 @@ function bindEnterNavigation() {
 
         e.preventDefault();
 
+        if (e.target.classList.contains("product-search") || e.target.id === "vendor_search") {
+            return;
+        }
+
         if (e.target.classList.contains("product")) {
             row.querySelector(".qty").focus();
         } else if (e.target.classList.contains("qty")) {
@@ -195,7 +217,8 @@ function bindEnterNavigation() {
             if (isLastRow) {
                 addRow();
             } else {
-                row.nextElementSibling.querySelector(".product").focus();
+                const nextSearch = row.nextElementSibling.querySelector(".product-search");
+                (nextSearch || row.nextElementSibling.querySelector(".product")).focus();
             }
         }
 
@@ -360,11 +383,10 @@ function bindProductSelection() {
 
         const row = e.target.closest("tr");
 
-        const selected = e.target.options[e.target.selectedIndex];
-        const cost = parseFloat(selected.dataset.price || 0) || 0;
+        const cost = parseFloat(e.target.dataset.price || 0) || 0;
         row.querySelector(".price").value = cost || "";
-        row.querySelector(".gst").value = selected.dataset.tax || 0;
-        row.querySelector(".mrp").value = selected.dataset.mrp || "";
+        row.querySelector(".gst").value = e.target.dataset.tax || 0;
+        row.querySelector(".mrp").value = e.target.dataset.mrp || "";
         const selling = row.querySelector(".selling");
         selling.setAttribute("data-selling-locked", "0");
         selling.value = cost ? suggestedSelling(cost) : "";
@@ -401,6 +423,10 @@ function validateDuplicateProducts(currentSelect) {
         alert("This product has already been added.");
 
         currentSelect.value = "";
+        const search = currentSelect.closest("tr").querySelector(".product-search");
+        if (search) {
+            search.value = "";
+        }
 
         const row = currentSelect.closest("tr");
 
@@ -431,6 +457,16 @@ function validateDuplicateProducts(currentSelect) {
 function confirmPurchaseSubmit(event) {
 
     event.preventDefault();
+
+    const vendorId = document.getElementById("vendor_id");
+    if (vendorId && !vendorId.value) {
+        Swal.fire({
+            icon: "warning",
+            title: "Vendor required",
+            text: "Search and select a vendor, or add a new one.",
+        });
+        return;
+    }
 
     const table = document.getElementById("items_table");
     if (table && table.dataset.requireBatch === "1") {

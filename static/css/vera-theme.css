@@ -573,6 +573,139 @@ html {
   color: var(--vera-primary);
 }
 
+.platform-body {
+  background: var(--vera-bg);
+  height: 100vh;
+  overflow: hidden;
+}
+
+.platform-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.platform-topbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 0 16px;
+  background: #111827;
+  color: #f3f4f6;
+}
+
+.platform-brand {
+  color: #ffffff !important;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.platform-brand:hover {
+  color: #ffffff !important;
+}
+
+.platform-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.platform-nav-link {
+  color: #d1d5db !important;
+  text-decoration: none;
+  font-size: 0.85rem;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+.platform-nav-link:hover {
+  background: #1f2937;
+  color: #ffffff !important;
+}
+
+.platform-nav-link.is-active {
+  background: var(--vera-primary);
+  color: #ffffff !important;
+}
+
+.platform-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.8rem;
+  color: #9ca3af;
+  white-space: nowrap;
+}
+
+.platform-user a {
+  color: #93c5fd !important;
+}
+
+.platform-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px 8px;
+}
+
+.platform-footer {
+  flex-shrink: 0;
+  padding: 6px 16px;
+  background: var(--vera-surface);
+  border-top: 1px solid var(--vera-border);
+}
+
+.platform-footer p {
+  margin: 0;
+}
+
+.platform-compact .page-header {
+  margin-bottom: 8px;
+}
+
+.platform-compact .page-header h1 {
+  font-size: 1.15rem;
+}
+
+.platform-compact .page-header p {
+  font-size: 0.8rem;
+  margin-top: 2px;
+}
+
+.platform-compact .page-card-title {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+.platform-compact .page-card > .card-body {
+  padding: 10px 12px;
+}
+
+.platform-compact .form-label {
+  margin-bottom: 0.15rem;
+  font-size: 0.78rem;
+}
+
+.platform-compact .form-text {
+  font-size: 0.72rem;
+  margin-top: 0.15rem;
+}
+
+.platform-compact .btn {
+  min-height: 32px;
+}
+
+.platform-table-clip {
+  max-height: 220px;
+  overflow: auto;
+}
+
 .plan-edit .page-header {
   margin-bottom: 12px;
 }
@@ -606,8 +739,14 @@ html {
 }
 
 .purchase-items-table .col-product {
-  width: 240px;
-  min-width: 220px;
+  width: 280px;
+  min-width: 240px;
+  overflow: visible;
+}
+
+.purchase-items-table .product-search {
+  width: 100%;
+  min-width: 0;
 }
 
 .purchase-items-table .col-qty {

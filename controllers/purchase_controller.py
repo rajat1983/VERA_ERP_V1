@@ -28,6 +28,22 @@ def _shop_type_ctx():
     }
 
 
+def _purchase_lookups(vendor_id=None):
+    vid = vendor_id or request.form.get("vendor_id")
+    selected = None
+    if vid:
+        try:
+            selected = vendor_model.get_vendor(int(vid))
+        except (TypeError, ValueError):
+            selected = None
+    return {
+        "vendors": product_model.get_vendors(),
+        "products": product_model.get_products(),
+        "selected_vendor": selected,
+        **_shop_type_ctx(),
+    }
+
+
 def _items_from_form():
     products_list = _form_list("product_id[]")
     qtys = _form_list("qty[]")
@@ -103,9 +119,6 @@ def list_purchases():
 @purchase_bp.route("/purchases/add", methods=["GET", "POST"])
 def add_purchase():
 
-    vendors = product_model.get_vendors()
-    products = product_model.get_products()
-
     purchase_no = purchase_model.generate_purchase_number()
 
     if request.method == "POST":
@@ -130,10 +143,8 @@ def add_purchase():
 
             return render_template(
                 "purchases/add.html",
-                vendors=vendors,
-                products=products,
                 purchase_no=purchase_no,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
         items = _items_from_form()
@@ -151,10 +162,8 @@ def add_purchase():
 
             return render_template(
                 "purchases/add.html",
-                vendors=vendors,
-                products=products,
                 purchase_no=purchase_no,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
         batch_error = _batch_error(items)
@@ -162,10 +171,8 @@ def add_purchase():
             flash(batch_error, "danger")
             return render_template(
                 "purchases/add.html",
-                vendors=vendors,
-                products=products,
                 purchase_no=purchase_no,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
         expiry_error = _expiry_error(items)
@@ -173,10 +180,8 @@ def add_purchase():
             flash(expiry_error, "danger")
             return render_template(
                 "purchases/add.html",
-                vendors=vendors,
-                products=products,
                 purchase_no=purchase_no,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
         try:
@@ -208,18 +213,14 @@ def add_purchase():
 
             return render_template(
                 "purchases/add.html",
-                vendors=vendors,
-                products=products,
                 purchase_no=purchase_no,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
     return render_template(
         "purchases/add.html",
-        vendors=vendors,
-        products=products,
         purchase_no=purchase_no,
-        **_shop_type_ctx(),
+        **_purchase_lookups(),
     )
 @purchase_bp.route("/purchases/view/<int:id>")
 def view_purchase(id):
@@ -262,9 +263,6 @@ def cancel_purchase_route(id):
 @purchase_bp.route("/purchases/edit/<int:id>", methods=["GET", "POST"])
 def edit_purchase(id):
 
-    vendors = product_model.get_vendors()
-    products = product_model.get_products()
-
     purchase, purchase_items = purchase_model.get_purchase_by_id(id)
     if not purchase:
         abort(404)
@@ -294,9 +292,7 @@ def edit_purchase(id):
                 "purchases/edit.html",
                 purchase=purchase,
                 items=purchase_items,
-                vendors=vendors,
-                products=products,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
         # -----------------------------------------
@@ -320,9 +316,7 @@ def edit_purchase(id):
                 "purchases/edit.html",
                 purchase=purchase,
                 items=purchase_items,
-                vendors=vendors,
-                products=products,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
         batch_error = _batch_error(items)
@@ -332,9 +326,7 @@ def edit_purchase(id):
                 "purchases/edit.html",
                 purchase=purchase,
                 items=purchase_items,
-                vendors=vendors,
-                products=products,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
         expiry_error = _expiry_error(items)
@@ -344,9 +336,7 @@ def edit_purchase(id):
                 "purchases/edit.html",
                 purchase=purchase,
                 items=purchase_items,
-                vendors=vendors,
-                products=products,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
         try:
@@ -382,16 +372,12 @@ def edit_purchase(id):
                 "purchases/edit.html",
                 purchase=purchase,
                 items=purchase_items,
-                vendors=vendors,
-                products=products,
-                **_shop_type_ctx(),
+                **_purchase_lookups(vendor_id),
             )
 
     return render_template(
         "purchases/edit.html",
         purchase=purchase,
         items=purchase_items,
-        vendors=vendors,
-        products=products,
-        **_shop_type_ctx(),
+        **_purchase_lookups(purchase.get("vendor_id") if purchase else None),
     )

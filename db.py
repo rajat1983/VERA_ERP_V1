@@ -16,10 +16,12 @@ def get_db_connection():
         user = os.environ.get("DB_USER", "root")
         password = os.environ.get("DB_PASSWORD", "root")
         database = os.environ.get("DB_NAME", "vera_erp")
+    port = int(os.environ.get("DB_PORT", "3306"))
     return pymysql.connect(
         host=host,
         user=user,
         password=password,
         database=database,
+        port=port,
         cursorclass=pymysql.cursors.DictCursor,
     )

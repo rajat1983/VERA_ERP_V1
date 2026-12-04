@@ -97,6 +97,8 @@ def authenticate(shop_code, identifier, password):
         user["role"] = (user.get("role") or "staff").lower()
         user["status"] = (user.get("status") or "active").lower()
         user["tenant"] = tenant
+        if login_blocked_reason(user):
+            return None
         return user
     finally:
         cur.close()
@@ -132,6 +134,28 @@ def list_roles():
     cur.close()
     conn.close()
     return rows
+
+
+def get_by_id_global(user_id):
+    """Load a shop user by id only, for session revalidation."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT u.id, u.username, u.is_active, u.status, u.role_id, u.full_name, u.email, u.mobile, u.photo,
+                   u.tenant_id, r.name AS role
+            FROM users u
+            LEFT JOIN roles r ON r.id = u.role_id
+            WHERE u.id=%s
+            LIMIT 1
+            """,
+            (user_id,),
+        )
+        return cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
 
 
 def get_user(user_id, tenant_id=None):

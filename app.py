@@ -78,14 +78,12 @@ if os.environ.get("VERA_LOG_FILE"):
 
 try:
     ensure_schema()
-except Exception as exc:
-    print("Schema bootstrap skipped:", exc)
-try:
     ensure_roles_users()
     user_model.ensure_default_admin()
     platform_user_model.bootstrap_from_env()
-except Exception as exc:
-    print("Users/roles bootstrap failed:", exc)
+except Exception:
+    logging.exception("Mandatory schema or bootstrap failed")
+    raise SystemExit("Schema initialization failed.")
 
 app.register_blueprint(auth_bp)
 app.register_blueprint(employee_bp)
@@ -136,6 +134,26 @@ def forbidden(_e):
     if request.path.startswith("/api/"):
         return {"error": "permission denied"}, 403
     return render_template("errors/403_bounce.html"), 403
+
+
+def _platform_session_ok():
+    user_id = session.get("platform_user_id")
+    if not user_id:
+        return False
+    user = platform_user_model.get_by_id(int(user_id))
+    return bool(user and user.get("is_active") not in (0, "0", False))
+
+
+def _shop_session_ok(tenant_id):
+    user_id = session.get("user_id")
+    if not user_id:
+        return False
+    user = user_model.get_by_id_global(int(user_id))
+    if not user:
+        return False
+    if int(user.get("tenant_id") or 0) != int(tenant_id):
+        return False
+    return user_model.login_blocked_reason(user) is None
 
 
 def _guard_upload_path():
@@ -201,6 +219,9 @@ def _guard():
     if request.path.startswith("/platform"):
         if auth_enabled() and not session.get("platform_user_id"):
             return redirect(url_for("platform.login", next=request.path))
+        if not _platform_session_ok():
+            session.clear()
+            return redirect(url_for("platform.login", next=request.path))
         if request.method in ("POST", "PUT", "PATCH", "DELETE") and auth_enabled():
             validate_csrf()
         return
@@ -221,6 +242,9 @@ def _guard():
     if not tenant:
         session.clear()
         return redirect(url_for("auth.login"))
+    if session.get("user_id") and not _shop_session_ok(int(tenant["id"])):
+        session.clear()
+        return redirect(url_for("auth.login", next=request.path))
     g.tenant_id = int(tenant["id"])
     session["tenant_id"] = g.tenant_id
     g.shop_type = tenant.get("shop_type") or session.get("shop_type") or "general"

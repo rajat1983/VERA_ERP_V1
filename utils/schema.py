@@ -412,6 +412,90 @@ def _ensure_services(cur):
         )
 
 
+def apply_tenant_id_mapping(cur, default_id=None):
+    """Assign legacy rows to the canonical shop tenant, never a hardcoded id 1.
+
+    Adds tenant_id as nullable, backfills NULL/0 (and leftover default 1 when
+    tenant 1 does not exist), then sets NOT NULL DEFAULT <legacy tenant>.
+    Raises if any row still points at a missing tenant.
+    """
+    if default_id is None:
+        cur.execute("SELECT id FROM tenants WHERE shop_code=%s LIMIT 1", ("SHOP0001",))
+        row = cur.fetchone()
+        if not row:
+            cur.execute("SELECT id FROM tenants ORDER BY id LIMIT 1")
+            row = cur.fetchone()
+        if not row:
+            return None
+        default_id = int(row["id"])
+    else:
+        default_id = int(default_id)
+
+    cur.execute("SELECT id FROM tenants WHERE id=1 LIMIT 1")
+    tenant_one_exists = cur.fetchone() is not None
+    orphans = []
+
+    for table in _TENANT_TABLES:
+        if not _has_table(cur, table):
+            continue
+        if not _has_column(cur, table, "tenant_id"):
+            cur.execute(f"ALTER TABLE `{table}` ADD COLUMN tenant_id INT NULL")
+        cur.execute(
+            f"UPDATE `{table}` SET tenant_id=%s WHERE tenant_id IS NULL OR tenant_id=0",
+            (default_id,),
+        )
+        if not tenant_one_exists and default_id != 1:
+            cur.execute(
+                f"UPDATE `{table}` SET tenant_id=%s WHERE tenant_id=1",
+                (default_id,),
+            )
+        cur.execute(
+            f"""
+            SELECT COUNT(*) AS c
+            FROM `{table}` x
+            LEFT JOIN tenants t ON t.id = x.tenant_id
+            WHERE x.tenant_id IS NOT NULL AND t.id IS NULL
+            """
+        )
+        count = int(cur.fetchone()["c"] or 0)
+        if count:
+            if table in _LOOKUP_TENANT_TABLES:
+                cur.execute(
+                    f"""
+                    DELETE u FROM `{table}` u
+                    LEFT JOIN tenants t ON t.id = u.tenant_id
+                    WHERE t.id IS NULL
+                    """
+                )
+            else:
+                orphans.append((table, count))
+                continue
+        cur.execute(
+            f"ALTER TABLE `{table}` MODIFY tenant_id INT NOT NULL DEFAULT {default_id}"
+        )
+
+    if _has_table(cur, "audit_log") and _has_column(cur, "audit_log", "tenant_id"):
+        cur.execute(
+            "UPDATE audit_log SET tenant_id=%s WHERE tenant_id IS NULL OR tenant_id=0",
+            (default_id,),
+        )
+
+    if orphans:
+        detail = ", ".join("%s=%s" % pair for pair in orphans)
+        raise RuntimeError(
+            "Orphan tenant_id values block isolation (%s). "
+            "Map those rows to a real tenant before continuing." % detail
+        )
+    from utils.schema_versions import mark_applied, TENANT_ID_MAPPING
+
+    mark_applied(
+        cur,
+        TENANT_ID_MAPPING,
+        "Legacy rows mapped to tenant %s" % default_id,
+    )
+    return default_id
+
+
 _TENANT_TABLES = (
     "users",
     "company",
@@ -439,6 +523,13 @@ _TENANT_TABLES = (
     "pos_sale_items",
     "pos_payments",
 )
+
+_LOOKUP_TENANT_TABLES = {
+    "product_units",
+    "product_types",
+    "product_categories",
+    "service_categories",
+}
 
 
 def _index_exists(cur, table, index_name):
@@ -542,11 +633,10 @@ def _ensure_tenants(cur):
     else:
         default_id = default["id"]
 
+    apply_tenant_id_mapping(cur, default_id)
     for table in _TENANT_TABLES:
         if not _has_table(cur, table):
             continue
-        _add_column(cur, table, "tenant_id", "tenant_id INT NOT NULL DEFAULT 1")
-        cur.execute(f"UPDATE `{table}` SET tenant_id=%s WHERE tenant_id IS NULL OR tenant_id=0", (default_id,))
         _ensure_index(cur, table, f"idx_{table}_tenant", ("tenant_id",))
 
     if _has_table(cur, "audit_log"):
@@ -955,19 +1045,8 @@ def _ensure_billing(cur):
             """,
             (extra_paise, code),
         )
-    cur.execute("SELECT id FROM subscription_plans WHERE code='Q12' LIMIT 1")
-    plan = cur.fetchone()
-    plan_id = plan["id"] if plan else None
-    if plan_id:
-        cur.execute(
-            """
-            INSERT INTO subscriptions (tenant_id, plan_id, status, starts_on, ends_on, grace_days)
-            SELECT t.id, %s, 'active', CURDATE(), DATE_ADD(CURDATE(), INTERVAL 365 DAY), 7
-            FROM tenants t
-            WHERE NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id)
-            """,
-            (plan_id,),
-        )
+    # Do not auto-activate Q12. New tenants stay without a paid subscription
+    # until Super Admin activates a plan or Razorpay payment is verified.
 
 
 def ensure_roles_users():

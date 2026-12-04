@@ -12,6 +12,9 @@ def _conn():
 
 
 def _cleanup():
+    from utils.test_db import assert_test_database
+
+    assert_test_database()
     conn = _conn()
     cur = conn.cursor()
     try:

@@ -1,38 +1,43 @@
 {% extends "platform/layout.html" %}
-{% block title %}Platform overview — VERA{% endblock %}
+{% block title %}Overview — VERA Platform{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
-    <h1>Platform overview</h1>
-    <p>Shops, plans, and manual subscription activation. Razorpay checkout is not enabled yet.</p>
+    <h1>Overview</h1>
+    <p>Shops, plans, and subscription activation. Razorpay checkout is optional.</p>
   </div>
-  <a class="btn btn-primary" href="{{ url_for('platform.shop_add') }}">Add shop</a>
-</div>
-<div class="row g-3 mb-4">
-  <div class="col-md-4">
-    <div class="page-card">
-      <div class="card-body">
-        <div class="text-muted small">Total shops</div>
-        <div class="fs-3">{{ counts.total }}</div>
-      </div>
-    </div>
-  </div>
-  <div class="col-md-4">
-    <div class="page-card">
-      <div class="card-body">
-        <div class="text-muted small">Active</div>
-        <div class="fs-3">{{ counts.active }}</div>
-      </div>
-    </div>
-  </div>
-  <div class="col-md-4">
-    <div class="page-card">
-      <div class="card-body">
-        <div class="text-muted small">Suspended</div>
-        <div class="fs-3">{{ counts.suspended }}</div>
-      </div>
-    </div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('platform.shops') }}">All shops</a>
+    <a class="btn btn-primary btn-sm" href="{{ url_for('platform.shop_add') }}">Add shop</a>
   </div>
 </div>
-<p class="mb-0"><a href="{{ url_for('platform.shops') }}">View all shops</a></p>
+<div class="row g-2">
+  <div class="col-md-4">
+    <div class="page-card">
+      <div class="page-card-title">Total shops</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1">{{ counts.total }}</div>
+        <div class="text-muted small mt-1">All tenants</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="page-card">
+      <div class="page-card-title">Active</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1 text-success">{{ counts.active }}</div>
+        <div class="text-muted small mt-1">ERP login allowed</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="page-card">
+      <div class="page-card-title">Suspended</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1">{{ counts.suspended }}</div>
+        <div class="text-muted small mt-1">Shop login blocked</div>
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}

@@ -18,13 +18,12 @@
     <div class="card-body">
       <div class="row g-3">
         <div class="col-md-4">
-          <label class="form-label">Vendor <span class="text-danger">*</span></label>
-          <select name="vendor_id" class="form-select" required>
-            <option value="">-- Select Vendor --</option>
-            {% for v in vendors %}
-            <option value="{{ v.id }}" {% if purchase.vendor_id == v.id %}selected{% endif %}>{{ v.name }}</option>
-            {% endfor %}
-          </select>
+          <label class="form-label" for="vendor_search">Vendor <span class="text-danger">*</span></label>
+          <div class="customer-combobox position-relative">
+            <input type="hidden" name="vendor_id" id="vendor_id" value="{{ selected_vendor.id if selected_vendor else purchase.vendor_id }}" required>
+            <input type="text" id="vendor_search" class="form-control" placeholder="Search by name or mobile" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="vendor_results" value="{% if selected_vendor %}{{ selected_vendor.name }}{% if selected_vendor.phone %} ({{ selected_vendor.phone }}){% endif %}{% endif %}">
+            <div id="vendor_results" class="customer-suggest" hidden role="listbox"></div>
+          </div>
         </div>
         <div class="col-md-3">
           <label class="form-label">Purchase no</label>
@@ -105,7 +104,11 @@
     <button type="button" class="btn btn-outline-secondary" onclick="confirmPurchaseCancel('{{ url_for('purchase.list_purchases') }}')">Cancel</button>
   </div>
 </form>
+{% include "purchases/_quick_modals.html" %}
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/purchase.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/location.js') }}"></script>
+<script src="{{ url_for('static', filename='js/product-lookup.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/purchase-lookup.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/purchase.js') }}?v=5"></script>
 {% endblock %}

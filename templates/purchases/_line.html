@@ -1,18 +1,26 @@
 {% set line = item if item is defined else None %}
 <tr>
   <td class="col-product">
-    <select name="product_id[]" class="form-select form-select-sm product" required>
-      <option value="">Select product</option>
-      {% for p in products %}
-      <option
-        value="{{ p.id }}"
-        data-price="{{ p.cost_price or 0 }}"
-        data-tax="{{ p.tax_rate or 0 }}"
-        data-mrp="{{ p.mrp or '' }}"
-        data-selling="{{ p.selling_price or 0 }}"
-        {% if line and p.id == line.product_id %}selected{% endif %}>{{ p.name }}</option>
-      {% endfor %}
-    </select>
+    <div class="customer-combobox position-relative">
+      <input type="hidden"
+             name="product_id[]"
+             class="product"
+             value="{{ line.product_id if line else '' }}"
+             data-price="{{ line.price if line else '' }}"
+             data-tax="{{ line.tax_rate if line and line.tax_rate is not none else '' }}"
+             data-mrp="{{ line.mrp if line and line.mrp is not none else '' }}"
+             data-selling="{{ line.selling_price if line and line.selling_price is not none else '' }}"
+             required>
+      <input type="text"
+             class="form-control form-control-sm product-search"
+             placeholder="Search product"
+             autocomplete="off"
+             role="combobox"
+             aria-autocomplete="list"
+             aria-expanded="false"
+             value="{{ line.product_name if line else '' }}">
+      <div class="customer-suggest product-results" hidden role="listbox"></div>
+    </div>
   </td>
   <td class="col-qty"><input type="number" name="qty[]" class="form-control form-control-sm qty" min="1" value="{{ line.quantity if line else 1 }}" required></td>
   <td class="col-num"><input type="number" step="0.01" min="0" name="price[]" class="form-control form-control-sm price" value="{{ line.price if line else '' }}" required></td>

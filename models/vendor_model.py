@@ -232,10 +232,12 @@ def add_vendor(
 
     ))
 
+    vendor_id = cur.lastrowid
     conn.commit()
 
     cur.close()
     conn.close()
+    return vendor_id
 
 
 # ==========================================
@@ -337,21 +339,24 @@ def search_vendors(q):
     conn = get_db_connection()
     cur = conn.cursor()
 
-    like = f"%{q.lower()}%"
+    like = f"%{(q or '').strip().lower()}%"
 
     cur.execute("""
         SELECT
             id,
             vendor_code,
-            name
+            name,
+            phone,
+            email
         FROM vendors
         WHERE tenant_id=%s AND (
             LOWER(name) LIKE %s
-            OR LOWER(vendor_code) LIKE %s
+            OR LOWER(IFNULL(vendor_code, '')) LIKE %s
+            OR IFNULL(phone, '') LIKE %s
         )
         ORDER BY name
-        LIMIT 10
-    """, (tid(), like, like))
+        LIMIT 15
+    """, (tid(), like, like, like))
 
     vendors = cur.fetchall()
 

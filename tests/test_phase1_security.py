@@ -18,6 +18,7 @@ from models import (
 from models.production_extra import cancel_production
 from utils.schema import ensure_schema
 from utils.security import assert_production_safe
+from utils.test_db import assert_test_database
 
 
 CODES = ("P1SECA", "P1SECB")
@@ -28,6 +29,7 @@ def _conn():
 
 
 def _cleanup():
+    assert_test_database()
     conn = _conn()
     cur = conn.cursor()
     try:
@@ -323,11 +325,20 @@ def test_suspended_shop_blocked_on_erp_routes(shops):
     from app import app
 
     tenant_a, _tenant_b = shops
+    conn = _conn()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id FROM users WHERE tenant_id=%s AND username='p1a_admin'",
+        (tenant_a["id"],),
+    )
+    admin_id = cur.fetchone()["id"]
+    cur.close()
+    conn.close()
     tenant_model.set_status(tenant_a["id"], "suspended")
     assert user_model.authenticate(CODES[0], "p1a_admin", "secret12") is None
     client = app.test_client()
     with client.session_transaction() as sess:
-        sess["user_id"] = 1
+        sess["user_id"] = admin_id
         sess["tenant_id"] = tenant_a["id"]
         sess["role"] = "admin"
         sess["_csrf"] = "tok"
@@ -338,6 +349,49 @@ def test_suspended_shop_blocked_on_erp_routes(shops):
     billing = client.get("/billing/", follow_redirects=False)
     assert billing.status_code in (200, 302)
     tenant_model.set_status(tenant_a["id"], "active")
+
+
+def test_deactivated_user_session_is_cleared(shops):
+    from app import app
+
+    tenant_a, tenant_b = shops
+    conn = _conn()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id FROM users WHERE tenant_id=%s AND username='p1a_admin'",
+        (tenant_a["id"],),
+    )
+    admin_id = cur.fetchone()["id"]
+    cur.execute("UPDATE users SET is_active=0, status='rejected' WHERE id=%s", (admin_id,))
+    conn.commit()
+    try:
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["user_id"] = admin_id
+            sess["tenant_id"] = tenant_a["id"]
+            sess["role"] = "admin"
+            sess["_csrf"] = "tok"
+            sess["_last_seen"] = time.time()
+        resp = client.get("/products", follow_redirects=False)
+        assert resp.status_code in (302, 303)
+        assert "/login" in (resp.headers.get("Location") or "")
+        with client.session_transaction() as sess:
+            sess["user_id"] = admin_id
+            sess["tenant_id"] = tenant_b["id"]
+            sess["role"] = "admin"
+            sess["_csrf"] = "tok"
+            sess["_last_seen"] = time.time()
+        crossed = client.get("/products", follow_redirects=False)
+        assert crossed.status_code in (302, 303)
+        assert "/login" in (crossed.headers.get("Location") or "")
+    finally:
+        cur.execute(
+            "UPDATE users SET is_active=1, status='active' WHERE id=%s",
+            (admin_id,),
+        )
+        conn.commit()
+        cur.close()
+        conn.close()
 
 
 def test_platform_not_gated_by_shop_subscription(shops):

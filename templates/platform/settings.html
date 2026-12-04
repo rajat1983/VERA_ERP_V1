@@ -1,76 +1,87 @@
 {% extends "platform/layout.html" %}
 {% from "_macros.html" import csrf_input %}
-{% block title %}Platform settings — VERA{% endblock %}
+{% block title %}Settings — VERA Platform{% endblock %}
+{% block main_class %} platform-compact{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
-    <h1>Platform settings</h1>
-    <p>Razorpay keys stay on this server. Leave secret fields blank to keep the current value.</p>
+    <h1>Settings</h1>
+    <p>Platform billing details, Razorpay keys, and Super Admin sign-in. Leave secrets blank to keep the saved value.</p>
   </div>
 </div>
-<form method="post" class="page-card" style="max-width: 36rem;">
-  {{ csrf_input() }}
-  <input type="hidden" name="intent" value="settings">
-  <div class="card-body">
-    <div class="mb-3">
-      <label class="form-label" for="default_grace_days">Grace days after expiry</label>
-      <input class="form-control" id="default_grace_days" name="default_grace_days" type="number" min="0" value="{{ settings.default_grace_days }}">
-    </div>
-    <div class="mb-3">
-      <label class="form-label" for="platform_gstin">Platform GSTIN</label>
-      <input class="form-control" id="platform_gstin" name="platform_gstin" value="{{ settings.platform_gstin }}">
-    </div>
-    <div class="mb-3">
-      <label class="form-label" for="support_email">Support email</label>
-      <input class="form-control" id="support_email" type="email" name="support_email" value="{{ settings.support_email }}">
-    </div>
-    <div class="mb-3">
-      <label class="form-label" for="razorpay_key_id">Razorpay key id</label>
-      <input class="form-control" id="razorpay_key_id" name="razorpay_key_id" value="{{ settings.razorpay_key_id }}" autocomplete="off">
-    </div>
-    <div class="mb-3">
-      <label class="form-label" for="razorpay_key_secret">Razorpay key secret</label>
-      <input class="form-control" id="razorpay_key_secret" name="razorpay_key_secret" type="password" value="" placeholder="{{ 'Saved' if settings.razorpay_key_secret else 'Not set' }}" autocomplete="new-password">
-    </div>
-    <div class="mb-3">
-      <label class="form-label" for="razorpay_webhook_secret">Razorpay webhook secret</label>
-      <input class="form-control" id="razorpay_webhook_secret" name="razorpay_webhook_secret" type="password" value="" placeholder="{{ 'Saved' if settings.razorpay_webhook_secret else 'Not set' }}" autocomplete="new-password">
-    </div>
-    <p class="form-text">Webhook URL: <code>/billing/razorpay/webhook</code></p>
-    <button class="btn btn-primary" type="submit">Save</button>
+<div class="row g-2">
+  <div class="col-lg-5">
+    <form method="post" class="page-card h-100">
+      {{ csrf_input() }}
+      <input type="hidden" name="intent" value="settings">
+      <div class="page-card-title">Platform & Razorpay</div>
+      <div class="card-body">
+        <div class="row g-2">
+          <div class="col-md-4">
+            <label class="form-label" for="default_grace_days">Grace days</label>
+            <input class="form-control form-control-sm" id="default_grace_days" name="default_grace_days" type="number" min="0" value="{{ settings.default_grace_days }}">
+          </div>
+          <div class="col-md-8">
+            <label class="form-label" for="support_email">Support email</label>
+            <input class="form-control form-control-sm" id="support_email" type="email" name="support_email" value="{{ settings.support_email }}">
+          </div>
+          <div class="col-12">
+            <label class="form-label" for="platform_gstin">Platform GSTIN</label>
+            <input class="form-control form-control-sm" id="platform_gstin" name="platform_gstin" value="{{ settings.platform_gstin }}">
+          </div>
+          <div class="col-12">
+            <label class="form-label" for="razorpay_key_id">Razorpay key id</label>
+            <input class="form-control form-control-sm" id="razorpay_key_id" name="razorpay_key_id" value="{{ settings.razorpay_key_id }}" autocomplete="off">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label" for="razorpay_key_secret">Key secret</label>
+            <input class="form-control form-control-sm" id="razorpay_key_secret" name="razorpay_key_secret" type="password" value="" placeholder="{{ 'Saved' if settings.razorpay_key_secret else 'Not set' }}" autocomplete="new-password">
+          </div>
+          <div class="col-md-6">
+            <label class="form-label" for="razorpay_webhook_secret">Webhook secret</label>
+            <input class="form-control form-control-sm" id="razorpay_webhook_secret" name="razorpay_webhook_secret" type="password" value="" placeholder="{{ 'Saved' if settings.razorpay_webhook_secret else 'Not set' }}" autocomplete="new-password">
+          </div>
+        </div>
+        <p class="form-text mb-2">Webhook: <code>/billing/razorpay/webhook</code></p>
+        <button class="btn btn-primary btn-sm" type="submit">Save settings</button>
+      </div>
+    </form>
   </div>
-</form>
-
-<div class="page-card mt-4" style="max-width: 36rem;">
-  <div class="page-card-title">Super Admin account</div>
-  <div class="card-body">
-    <p class="text-muted small">Sign in at <code>/platform/login</code> with this email. Change the password here whenever you need to.</p>
-    <form method="post" class="mb-4">
-      {{ csrf_input() }}
-      <input type="hidden" name="intent" value="account">
-      <div class="mb-3">
-        <label class="form-label" for="email">Email</label>
-        <input class="form-control" id="email" name="email" type="email" required value="{{ account.email if account else '' }}">
+  <div class="col-lg-7">
+    <div class="page-card h-100">
+      <div class="page-card-title">Super Admin account</div>
+      <div class="card-body">
+        <p class="form-text mt-0 mb-2">Sign in at <code>/platform/login</code> with this email.</p>
+        <form method="post" class="mb-3">
+          {{ csrf_input() }}
+          <input type="hidden" name="intent" value="account">
+          <label class="form-label" for="email">Email</label>
+          <div class="d-flex gap-2">
+            <input class="form-control form-control-sm" id="email" name="email" type="email" required value="{{ account.email if account else '' }}">
+            <button class="btn btn-outline-primary btn-sm text-nowrap" type="submit">Update email</button>
+          </div>
+        </form>
+        <form method="post">
+          {{ csrf_input() }}
+          <input type="hidden" name="intent" value="password">
+          <div class="row g-2">
+            <div class="col-md-4">
+              <label class="form-label" for="current_password">Current password</label>
+              <input class="form-control form-control-sm" id="current_password" name="current_password" type="password" required autocomplete="current-password">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label" for="new_password">New password</label>
+              <input class="form-control form-control-sm" id="new_password" name="new_password" type="password" required minlength="8" autocomplete="new-password">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label" for="confirm_password">Confirm</label>
+              <input class="form-control form-control-sm" id="confirm_password" name="confirm_password" type="password" required minlength="8" autocomplete="new-password">
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm mt-2" type="submit">Update password</button>
+        </form>
       </div>
-      <button class="btn btn-outline-primary" type="submit">Update email</button>
-    </form>
-    <form method="post">
-      {{ csrf_input() }}
-      <input type="hidden" name="intent" value="password">
-      <div class="mb-3">
-        <label class="form-label" for="current_password">Current password</label>
-        <input class="form-control" id="current_password" name="current_password" type="password" required autocomplete="current-password">
-      </div>
-      <div class="mb-3">
-        <label class="form-label" for="new_password">New password</label>
-        <input class="form-control" id="new_password" name="new_password" type="password" required minlength="8" autocomplete="new-password">
-      </div>
-      <div class="mb-3">
-        <label class="form-label" for="confirm_password">Confirm new password</label>
-        <input class="form-control" id="confirm_password" name="confirm_password" type="password" required minlength="8" autocomplete="new-password">
-      </div>
-      <button class="btn btn-primary" type="submit">Update password</button>
-    </form>
+    </div>
   </div>
 </div>
 {% endblock %}

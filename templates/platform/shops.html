@@ -6,26 +6,26 @@
     <h1>Shops</h1>
     <p>Each shop is an isolated tenant. Shop code is required at ERP login.</p>
   </div>
-  <a class="btn btn-primary" href="{{ url_for('platform.shop_add') }}">Add shop</a>
+  <a class="btn btn-primary btn-sm" href="{{ url_for('platform.shop_add') }}">Add shop</a>
 </div>
-<form class="row g-2 mb-3" method="get">
+<form class="row g-2 align-items-center mb-2" method="get">
   <div class="col-md-4">
-    <input class="form-control" name="q" value="{{ q }}" placeholder="Search name or shop code">
+    <input class="form-control form-control-sm" name="q" value="{{ q }}" placeholder="Search name or shop code">
   </div>
   <div class="col-md-3">
-    <select class="form-select" name="status">
+    <select class="form-select form-select-sm" name="status">
       <option value="">All statuses</option>
       <option value="active" {% if status=='active' %}selected{% endif %}>Active</option>
       <option value="suspended" {% if status=='suspended' %}selected{% endif %}>Suspended</option>
     </select>
   </div>
   <div class="col-md-2">
-    <button class="btn btn-outline-secondary" type="submit">Filter</button>
+    <button class="btn btn-outline-secondary btn-sm" type="submit">Filter</button>
   </div>
 </form>
-<div class="page-card">
+<div class="page-card page-card-open">
   <div class="table-responsive">
-    <table class="table mb-0">
+    <table class="table vera-table mb-0">
       <thead>
         <tr>
           <th>Shop code</th>
@@ -60,7 +60,7 @@
             <span class="text-muted">None</span>
             {% endif %}
           </td>
-          <td class="text-end"><a href="{{ url_for('platform.shop_view', id=shop.id) }}">View</a></td>
+          <td class="table-actions text-end"><a href="{{ url_for('platform.shop_view', id=shop.id) }}">View</a></td>
         </tr>
         {% else %}
         <tr><td colspan="7" class="text-muted">No shops match this filter.</td></tr>

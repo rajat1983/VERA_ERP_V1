@@ -205,9 +205,10 @@ def add_product(data):
         ))
         ensure_category(data.get("category"))
 
+        product_id = cur.lastrowid
         conn.commit()
 
-        return True
+        return product_id
 
     except Exception as e:
 
@@ -303,10 +304,21 @@ def delete_product(id):
 def product_search(q):
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute("""
-        SELECT id, name, cost_price, selling_price,stock_qty ,sku FROM products
-        WHERE tenant_id=%s AND (name LIKE %s OR sku LIKE %s)
-    """, (_tid(), f"%{q}%", f"%{q}%"))
+    like = f"%{(q or '').strip()}%"
+    cur.execute(
+        """
+        SELECT id, name, cost_price, selling_price, mrp, tax_rate, stock_qty, sku, barcode, unit
+        FROM products
+        WHERE tenant_id=%s AND (
+            name LIKE %s
+            OR sku LIKE %s
+            OR IFNULL(barcode, '') LIKE %s
+        )
+        ORDER BY name
+        LIMIT 15
+        """,
+        (_tid(), like, like, like),
+    )
     rows = cur.fetchall()
     cur.close()
     conn.close()

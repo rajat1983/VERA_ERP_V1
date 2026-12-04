@@ -89,7 +89,10 @@ def shop_add():
         plans = subscription_model.list_plans()
         default_plan = next((p for p in plans if p["code"] == "Q12"), plans[0] if plans else None)
         if default_plan:
-            subscription_model.activate(tenant["id"], default_plan["id"], note="Created by Super Admin")
+            subscription_model.ensure_pending(
+                tenant["id"],
+                default_plan["id"],
+            )
     except ValueError as exc:
         if tenant:
             tenant_model.delete_tenant(tenant["id"])
@@ -101,7 +104,10 @@ def shop_add():
         flash("Could not create shop. Use a unique shop code.", "danger")
         return render_template("platform/shop_form.html", form=form, shop_types=SHOP_TYPES)
     write_audit("CREATE", "platform", "tenant", tenant["id"], tenant["shop_code"])
-    flash(f"Shop {tenant['shop_code']} created.", "success")
+    flash(
+        f"Shop {tenant['shop_code']} created. Activate a plan after payment is verified.",
+        "success",
+    )
     return redirect(url_for("platform.shop_view", id=tenant["id"]))
 
 

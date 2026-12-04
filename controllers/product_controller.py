@@ -1,5 +1,7 @@
 import io
 
+from decimal import Decimal
+
 from flask import (
     Blueprint,
     render_template,
@@ -299,11 +301,82 @@ def delete(id):
 
     return redirect(url_for("product.index"))
 
+def _jsonable_row(row):
+    if not row:
+        return None
+    out = {}
+    for key, value in row.items():
+        if isinstance(value, Decimal):
+            out[key] = float(value)
+        else:
+            out[key] = value
+    return out
+
+
 @product_bp.route("/product-search")
 def product_search():
     q = request.args.get("q", "")
     products = product_model.product_search(q)
-    return jsonify(products)
+    return jsonify([_jsonable_row(row) for row in products])
+
+
+@product_bp.route("/api/products/quick-add", methods=["POST"])
+def api_quick_add_product():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    category = (data.get("category") or "").strip()
+    unit = (data.get("unit") or "pcs").strip() or "pcs"
+    product_type = (data.get("product_type") or "finished_goods").strip() or "finished_goods"
+    status = (data.get("status") or "active").strip().lower() or "active"
+    if status not in ("active", "inactive"):
+        status = "active"
+    if not name:
+        return jsonify(ok=False, error="Product name is required."), 400
+    if not category:
+        return jsonify(ok=False, error="Category is required."), 400
+    if product_model.product_name_exists(name):
+        return jsonify(ok=False, error="Product name already exists."), 400
+
+    sku = product_model.generate_product_code()
+    barcode = (data.get("barcode") or "").strip() or sku
+    payload = {
+        "vendor_id": None,
+        "name": name,
+        "short_name": (data.get("short_name") or "").strip(),
+        "brand": (data.get("brand") or "").strip(),
+        "sku": sku,
+        "barcode": barcode,
+        "image": None,
+        "cost_price": data.get("cost_price") or 0,
+        "selling_price": data.get("selling_price") or 0,
+        "mrp": data.get("mrp"),
+        "stock_qty": data.get("stock_qty") if data.get("stock_qty") not in (None, "") else 0,
+        "reorder_level": data.get("reorder_level") if data.get("reorder_level") not in (None, "") else 5,
+        "low_stock_threshold": data.get("low_stock_threshold") or 0,
+        "tax_rate": data.get("tax_rate") or 0,
+        "hsn_code": (data.get("hsn_code") or "").strip(),
+        "unit": unit,
+        "product_type": product_type,
+        "category": category,
+        "description": (data.get("description") or "").strip(),
+        "status": status,
+    }
+    try:
+        product_id = product_model.add_product(payload)
+    except Exception as ex:
+        return jsonify(ok=False, error=str(ex)), 400
+    row = _jsonable_row(product_model.get_product(product_id)) or {}
+    return jsonify(
+        ok=True,
+        id=product_id,
+        name=row.get("name") or name,
+        sku=row.get("sku") or sku,
+        cost_price=row.get("cost_price") or 0,
+        selling_price=row.get("selling_price") or 0,
+        mrp=row.get("mrp"),
+        tax_rate=row.get("tax_rate") or 0,
+        unit=row.get("unit") or unit,
+    )
 
 def _safe_return_path(value, default="/products"):
     if not value or not isinstance(value, str):
