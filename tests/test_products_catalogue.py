@@ -1234,6 +1234,24 @@ def test_safe_return_path_rejects_open_redirects():
     assert _safe_return_path("") == "/products"
     assert _safe_return_path(None) == "/products"
 
+    from urllib.parse import quote
+
+    def nest(text, depth):
+        out = text
+        for _ in range(depth):
+            out = quote(out, safe="")
+        return out
+
+    assert _safe_return_path("/stock/" + nest("..", 5) + "/logout") == "/products"
+    assert _safe_return_path("/stock/" + nest("..", 8) + "/logout") == "/products"
+    assert _safe_return_path("/stock/" + nest("../logout", 6)) == "/products"
+    assert _safe_return_path("/stock/%2525252e%2525252e/logout") == "/products"
+    assert _safe_return_path("/stock%2f../logout") == "/products"
+    assert _safe_return_path("/stock%2F%2E%2E/logout") == "/products"
+    assert _safe_return_path("/stock/%2E%2e/%2f%2E%2e/products") == "/products"
+    assert _safe_return_path("/stock%252f%252e%252e%252flogout") == "/products"
+    assert _safe_return_path("/stock/" + nest("%2e%2e/%2f", 5) + "logout") == "/products"
+
 
 def test_stock_status_matches_catalogue_rule():
     from utils.product_validate import stock_status_for

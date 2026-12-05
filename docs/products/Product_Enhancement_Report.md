@@ -89,7 +89,7 @@ Full `tests/` with `--ignore=tests/test_isolation.py` (module-level `from app im
 
 ## Product Details (`/products/view/<id>`)
 
-- `_safe_return_path()` decodes percent-encoding, then allows only `/products`, `/stock` (and `/stock/...`), and `/stock-movements`, with safe query strings. Protocol-relative URLs, backslashes (including encoded), control characters, schemes, and external hosts fall back to `/products`. Path segments `.` and `..` (including percent-encoded and repeatedly encoded forms) are rejected, and the posix-normalized path must match the decoded path before it is allowed. Back button labels stay “Back to products / stock / movements”.
+- `_safe_return_path()` percent-decodes until the string is stable (max 32 passes) and rejects the URL if decoding has not settled. Residual `%2e` / `%2f` / `%5c` and leftover `%HH` octets in the path are rejected so a browser cannot apply a further decode. Allowed destinations remain `/products`, `/stock`, `/stock/...`, and `/stock-movements`, with safe query strings. Protocol-relative URLs, backslashes, control characters, schemes, external hosts, and `.` / `..` segments (including nested encodings) fall back to `/products`. Back button labels stay “Back to products / stock / movements”.
 - Stock badge uses the catalogue KPI rule: `low_stock_threshold` when greater than zero, otherwise `reorder_level`. States: Out of Stock (`qty <= 0`), Low Stock (`qty <= threshold`), In Stock. Quantities and movements are not changed.
 - Type is shown via `type_display_name()` (lookup name, not the internal code). HSN and GST/tax rate are shown. Empty unit is `—` (no silent `pcs`). Money/qty/tax use Decimal-safe formatters; missing values are `—`.
 - Edit uses `url_for('product.edit_product', id=...)` and remains gated by `can('edit', 'product')`. History stays “Coming Soon” (no fabricated tenant history).
@@ -101,7 +101,7 @@ Full `tests/` with `--ignore=tests/test_isolation.py` (module-level `from app im
 DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest \
   tests/test_products_catalogue.py tests/test_product_schema_uniques.py \
   tests/test_purchase_quick_add.py tests/test_product_masters.py -q
-36 passed in 5.34s
+36 passed in 3.01s
 ```
 
-Includes: valid/invalid `next` paths (external URL, `//host`, `\`, encoded `\`, control characters, `.` / `..` traversal including `/stock/../logout`, `/stock/../../products`, `/stock/%2e%2e/logout`, `/stock/%252e%252e/logout`); allowed `/stock/low` and `/stock-movements`; tenant 404 for another shop’s product; stock status at 0 / below / at / above threshold (and threshold 0 → reorder); type label, missing HSN/unit, tax `5.00`; Edit flag true/false.
+Includes: valid/invalid `next` paths (external URL, `//host`, `\`, encoded `\`, control characters, `.` / `..` traversal, encoding depth 5 and 8, nested `%2e` / `%2f`, mixed-case encodings, and combined traversal); allowed `/products`, `/stock/low`, and `/stock-movements`; tenant 404 for another shop’s product; stock status at 0 / below / at / above threshold (and threshold 0 → reorder); type label, missing HSN/unit, tax `5.00`; Edit flag true/false.

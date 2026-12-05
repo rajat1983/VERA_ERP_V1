@@ -1,5 +1,6 @@
 import io
 import posixpath
+import re
 
 from decimal import Decimal
 
@@ -592,12 +593,28 @@ def api_quick_add_product():
     )
 
 _ALLOWED_RETURN_DEFAULT = "/products"
+_UNQUOTE_MAX = 32
+_RESIDUAL_ENCODED = re.compile(r"%(?:2e|2f|5c|[0-9a-fA-F]{2})", re.IGNORECASE)
 
 
 def _has_unsafe_return_chars(text):
     if "\\" in text or ":" in text:
         return True
     return any(ord(ch) < 32 or ch == "\x7f" for ch in text)
+
+
+def _decode_until_stable(text):
+    current = text
+    for _ in range(_UNQUOTE_MAX):
+        nxt = unquote(current)
+        if nxt == current:
+            return current
+        current = nxt
+    return None
+
+
+def _has_residual_encoding(text):
+    return bool(_RESIDUAL_ENCODED.search(text or ""))
 
 
 def _allowed_return_path(path):
@@ -623,12 +640,9 @@ def _safe_return_path(value, default=_ALLOWED_RETURN_DEFAULT):
     if not isinstance(value, str) or not value.strip():
         return default
     raw = value.strip()
-    decoded = raw
-    for _ in range(4):
-        nxt = unquote(decoded)
-        if nxt == decoded:
-            break
-        decoded = nxt
+    decoded = _decode_until_stable(raw)
+    if decoded is None:
+        return default
     if _has_unsafe_return_chars(raw) or _has_unsafe_return_chars(decoded):
         return default
     if not decoded.startswith("/") or decoded.startswith("//"):
@@ -636,6 +650,8 @@ def _safe_return_path(value, default=_ALLOWED_RETURN_DEFAULT):
     path, _sep, query = decoded.partition("?")
     path = path.split("#", 1)[0]
     if not path.startswith("/") or path.startswith("//") or _has_unsafe_return_chars(path):
+        return default
+    if _has_residual_encoding(path):
         return default
     if not _allowed_return_path(path):
         return default
