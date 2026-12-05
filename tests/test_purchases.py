@@ -791,7 +791,10 @@ def test_purchase_view_isolation_permissions_and_historical_gst(shops, monkeypat
         assert float(stored_items[0]["line_total"]) == 200.0
         presented, presented_items = purchase_model.present_purchase_view(stored_header, stored_items)
         assert presented_items[0]["display_line_total"] == 236.0
+        assert presented_items[0]["line_total_source"] == "stored_exclusive"
+        assert presented_items[0]["needs_review"] is False
         assert presented["item_count"] == 1
+        assert presented["needs_review"] is False
         assert float(presented["gst_amount"]) == header_gst
         assert float(presented["total_amount"]) == header_total
     finally:
@@ -884,5 +887,150 @@ def test_purchase_view_isolation_permissions_and_historical_gst(shops, monkeypat
     try:
         with pytest.raises(NotFound):
             pc.view_purchase(999999999)
+    finally:
+        ctx.pop()
+
+
+def test_purchase_view_line_total_four_cases_and_backfill_ids(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    html = Path("templates/purchases/view.html").read_text(encoding="utf-8")
+    assert "Needs review" in html
+    assert "display_line_total" in html
+    assert "stored_line_total" in html
+
+    captured = {}
+    monkeypatch.setattr(
+        pc,
+        "render_template",
+        lambda template, **kwargs: captured.update({"template": template, **kwargs}) or "ok",
+    )
+    monkeypatch.setattr(pc, "can", lambda action, module="*": True)
+
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _vendor("LT" + stamp)
+        pid = product_model.add_product(_payload("LT%s" % stamp, stock_qty=8, tax_rate=18))
+        purchase_id = purchase_model.create_purchase(
+            None,
+            vid,
+            "INV-LT-%s" % stamp,
+            "2026-11-01",
+            [
+                {"product_id": pid, "qty": 2, "price": 100, "tax_rate": 18},
+                {"product_id": pid, "qty": 2, "price": 100, "tax_rate": 18},
+                {"product_id": pid, "qty": 2, "price": 100, "tax_rate": 18},
+            ],
+            discount=0,
+        )
+        purchase, items = purchase_model.get_purchase_by_id(purchase_id)
+        header_gst = float(purchase["gst_amount"])
+        header_sub = float(purchase["subtotal"])
+        header_total = float(purchase["total_amount"])
+        assert header_sub == 600.0
+        assert header_gst == 108.0
+        assert header_total == 708.0
+        ids = [int(row["id"]) for row in items]
+        conn = _conn()
+        cur = conn.cursor()
+        try:
+            cur.execute("UPDATE purchase_items SET line_total=236 WHERE id=%s", (ids[0],))
+            cur.execute("UPDATE purchase_items SET line_total=200 WHERE id=%s", (ids[1],))
+            cur.execute("UPDATE purchase_items SET line_total=150 WHERE id=%s", (ids[2],))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+            conn.close()
+
+        null_case = purchase_model.classify_purchase_line_total(2, 100, 18, None)
+        assert null_case["source"] == "calculated_from_null"
+        assert null_case["display_line_total"] == 236.0
+        assert null_case["needs_review"] is False
+        invalid_null = purchase_model.classify_purchase_line_total(2, 100, None, None)
+        assert invalid_null["needs_review"] is True
+        assert invalid_null["display_line_total"] is None
+
+        purchase, items = purchase_model.get_purchase_by_id(purchase_id)
+        memory_items = [dict(row) for row in items]
+        memory_items.append(
+            {
+                "id": 0,
+                "quantity": 2,
+                "price": 100,
+                "tax_rate": 18,
+                "line_total": None,
+                "product_name": "Null line",
+            }
+        )
+        presented, presented_items = purchase_model.present_purchase_view(purchase, memory_items)
+        by_id = {int(row["id"]): row for row in presented_items}
+        assert by_id[ids[0]]["line_total_source"] == "stored_inclusive"
+        assert by_id[ids[0]]["display_line_total"] == 236.0
+        assert by_id[ids[0]]["needs_review"] is False
+        assert by_id[ids[1]]["line_total_source"] == "stored_exclusive"
+        assert by_id[ids[1]]["display_line_total"] == 236.0
+        assert by_id[ids[1]]["needs_review"] is False
+        assert by_id[0]["line_total_source"] == "calculated_from_null"
+        assert by_id[0]["display_line_total"] == 236.0
+        assert by_id[0]["needs_review"] is False
+        assert by_id[ids[2]]["line_total_source"] == "needs_review"
+        assert by_id[ids[2]]["display_line_total"] is None
+        assert by_id[ids[2]]["stored_line_total"] == 150.0
+        assert by_id[ids[2]]["needs_review"] is True
+        assert presented["needs_review"] is True
+        assert float(presented["gst_amount"]) == header_gst
+        assert float(presented["total_amount"]) == header_total
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/purchases/view/%s" % purchase_id)
+    try:
+        pc.view_purchase(purchase_id)
+        assert captured["purchase"]["needs_review"] is True
+        assert float(captured["purchase"]["gst_amount"]) == 108.0
+        assert float(captured["purchase"]["total_amount"]) == 708.0
+        review_lines = [row for row in captured["items"] if row["needs_review"]]
+        assert len(review_lines) == 1
+        assert review_lines[0]["display_line_total"] is None
+        assert review_lines[0]["stored_line_total"] == 150.0
+    finally:
+        ctx.pop()
+
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        report = backfill_exclusive_purchase_line_totals(cur)
+        conn.commit()
+        assert ids[1] in report["updated_ids"]
+        assert ids[0] not in report["updated_ids"]
+        assert ids[2] not in report["updated_ids"]
+        assert ids[2] in report["skipped_other_ids"]
+        assert any(ref.endswith(":%s" % ids[2]) for ref in report["skipped_other_refs"])
+        assert any(":%s:%s" % (purchase_id, ids[1]) in ref for ref in report["updated_refs"])
+        again = backfill_exclusive_purchase_line_totals(cur)
+        conn.commit()
+        assert ids[2] in again["skipped_other_ids"]
+        assert ids[1] not in again["updated_ids"]
+    finally:
+        cur.close()
+        conn.close()
+
+    ctx = _ctx(tenant_a["id"])
+    try:
+        purchase, items = purchase_model.get_purchase_by_id(purchase_id)
+        assert float(purchase["gst_amount"]) == 108.0
+        assert float(purchase["subtotal"]) == 600.0
+        assert float(purchase["total_amount"]) == 708.0
+        by_id = {int(row["id"]): row for row in items}
+        assert float(by_id[ids[0]]["line_total"]) == 236.0
+        assert float(by_id[ids[1]]["line_total"]) == 236.0
+        assert float(by_id[ids[2]]["line_total"]) == 150.0
+        presented, presented_items = purchase_model.present_purchase_view(purchase, items)
+        review = [row for row in presented_items if row["needs_review"]][0]
+        assert review["display_line_total"] is None
+        assert review["stored_line_total"] == 150.0
     finally:
         ctx.pop()

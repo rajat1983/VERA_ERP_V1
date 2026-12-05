@@ -1101,8 +1101,17 @@ def ensure_purchase_invoice_uniques(cur):
     return report
 
 
+def _log_purchase_line_backfill_ids(label, refs):
+    if not refs:
+        return
+    chunk_size = 50
+    for start in range(0, len(refs), chunk_size):
+        chunk = refs[start:start + chunk_size]
+        _log.info("Purchase line_total GST backfill %s: %s", label, ",".join(chunk))
+
+
 def backfill_exclusive_purchase_line_totals(cur):
-    """Rewrite purchase_items.line_total only when it matches GST-exclusive qty × price.
+    """Rewrite purchase_items.line_total only when it is NULL or GST-exclusive.
 
     Header subtotal / GST / discount / grand total are never changed. Rows whose
     stored line_total is already GST-inclusive, or matches neither exclusive nor
@@ -1115,53 +1124,69 @@ def backfill_exclusive_purchase_line_totals(cur):
         "skipped_already_inclusive": 0,
         "skipped_other": 0,
         "updated_ids": [],
+        "skipped_other_ids": [],
+        "updated_refs": [],
+        "skipped_other_refs": [],
     }
     if not _has_table(cur, "purchase_items"):
         report["status"] = "no_table"
         return report
-    for column in ("quantity", "price", "tax_rate", "line_total"):
+    for column in ("id", "tenant_id", "purchase_id", "quantity", "price", "tax_rate", "line_total"):
         if not _has_column(cur, "purchase_items", column):
             report["status"] = "waiting_for_columns"
             return report
 
-    from utils.totals import exclusive_purchase_line_amount, purchase_inclusive_line_total
+    from models.purchase_model import classify_purchase_line_total
+    from utils.totals import purchase_inclusive_line_total
 
     cur.execute(
         """
-        SELECT id, quantity, price, tax_rate, line_total
+        SELECT id, tenant_id, purchase_id, quantity, price, tax_rate, line_total
         FROM purchase_items
         """
     )
     rows = cur.fetchall() or []
     report["scanned"] = len(rows)
     for row in rows:
-        inclusive = purchase_inclusive_line_total(row["quantity"], row["price"], row.get("tax_rate") or 0)
-        exclusive = exclusive_purchase_line_amount(row["quantity"], row["price"])
-        stored_raw = row.get("line_total")
-        stored = exclusive_purchase_line_amount(1, stored_raw) if stored_raw is not None else None
-        if stored == inclusive:
+        classified = classify_purchase_line_total(
+            row.get("quantity"),
+            row.get("price"),
+            row.get("tax_rate"),
+            row.get("line_total"),
+        )
+        ref = "%s:%s:%s" % (row.get("tenant_id"), row.get("purchase_id"), row["id"])
+        if classified["source"] == "stored_inclusive":
             report["skipped_already_inclusive"] += 1
             continue
-        if stored is None or stored == exclusive:
+        if classified["source"] in ("stored_exclusive", "calculated_from_null"):
+            inclusive = purchase_inclusive_line_total(
+                row["quantity"], row["price"], row.get("tax_rate")
+            )
             cur.execute(
-                "UPDATE purchase_items SET line_total=%s WHERE id=%s AND line_total<=>%s",
-                (inclusive, row["id"], stored_raw),
+                "UPDATE purchase_items SET line_total=%s WHERE id=%s AND tenant_id=%s AND line_total<=>%s",
+                (inclusive, row["id"], row.get("tenant_id"), row.get("line_total")),
             )
             if cur.rowcount:
                 report["updated"] += 1
-                if len(report["updated_ids"]) < 100:
-                    report["updated_ids"].append(row["id"])
+                report["updated_ids"].append(row["id"])
+                report["updated_refs"].append(ref)
             continue
         report["skipped_other"] += 1
+        report["skipped_other_ids"].append(row["id"])
+        report["skipped_other_refs"].append(ref)
     report["status"] = "ok"
-    if report["updated"]:
-        _log.info(
-            "Purchase line_total GST backfill updated %s of %s rows (already inclusive=%s, skipped other=%s).",
-            report["updated"],
-            report["scanned"],
-            report["skipped_already_inclusive"],
-            report["skipped_other"],
-        )
+    _log.info(
+        "Purchase line_total GST backfill scanned=%s updated=%s already_inclusive=%s skipped_other=%s",
+        report["scanned"],
+        report["updated"],
+        report["skipped_already_inclusive"],
+        report["skipped_other"],
+    )
+    _log_purchase_line_backfill_ids("updated tenant_id:purchase_id:item_id", report["updated_refs"])
+    _log_purchase_line_backfill_ids(
+        "skipped_other tenant_id:purchase_id:item_id",
+        report["skipped_other_refs"],
+    )
     return report
 
 

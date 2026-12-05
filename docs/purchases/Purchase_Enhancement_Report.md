@@ -3,7 +3,7 @@
 **Scope:** `/purchases` add, edit, view, list, cancel.  
 **Branch:** `VERA_ERP_V4`  
 **Date:** 5 December 2026  
-**Status:** Listed P1 calculation, stock, validation, uniqueness, P2 form/pagination, `/purchases/add` eligibility, and `/purchases/view` display items are resolved.
+**Status:** Listed P1 calculation, stock, validation, uniqueness, P2 form/pagination, `/purchases/add` eligibility, and `/purchases/view` line-total display items are resolved.
 
 ## Findings
 
@@ -24,6 +24,7 @@
 | A-5 | Medium | Add Purchase product search always sent `include_inactive=1`. |
 | V-1 | High | Historical `purchase_items.line_total` could be GST-exclusive (`qty × price`). The view showed that stored value, so line totals omitted GST even when header `gst_amount` was correct. |
 | V-2 | Medium | View totals showed discount amount only, not discount %. Optional MRP/batch/expiry and Edit-on-cancel were already partly handled. |
+| V-3 | Medium | View always calculated a GST-inclusive line total, which could hide a stored amount that matched neither exclusive nor inclusive. |
 
 ## Fixes
 
@@ -61,15 +62,21 @@ Failed Add/Edit re-render submitted header fields and every posted line, includi
 
 GST remains on the pre-discount line amount. Header `subtotal`, `discount`, `discount_amount`, `gst_amount`, and `total_amount` are not recalculated on view and are not rewritten by migration.
 
-The view always renders a GST-inclusive line total via `purchase_inclusive_line_total` (`display_line_total`), so exclusive stored `line_total` rows still display correctly.
+`present_purchase_view` inspects stored `purchase_items.line_total` first (`classify_purchase_line_total`):
+
+- Matches GST-inclusive: display the stored value.
+- Matches GST-exclusive `qty × price`: display the GST-inclusive amount.
+- Stored NULL/blank: display a calculated inclusive amount only when quantity, price, and tax rate are all valid; otherwise flag the line for review.
+- Matches neither: keep the stored value, set `needs_review`, and do **not** substitute a calculated amount.
+
+The template shows a warning badge and the stored figure on review lines. Header totals are not recalculated.
 
 Idempotent backfill `backfill_exclusive_purchase_line_totals` (from `ensure_schema`):
 
-- Scans `purchase_items`.
-- Updates `line_total` only when it is NULL or equals GST-exclusive `qty × price` and the GST-inclusive amount differs.
-- Skips rows already inclusive and rows that match neither exclusive nor inclusive (those are not overwritten).
+- Updates `line_total` only for exclusive or calculable-NULL rows, using the same classifier.
+- Skips already-inclusive rows and inconsistent rows (not overwritten).
 - Does not touch purchase header columns.
-- Logs `updated / scanned / already inclusive / skipped other`. Safe to re-run (`updated=0` when clean).
+- Logs counts plus auditable refs `tenant_id:purchase_id:item_id` for updated and skipped-other rows (no vendor names or amounts). Safe to re-run.
 
 View presentation: purchase number, date (`dd-mm-yyyy`), status, vendor, vendor invoice, item count, subtotal, discount % and amount, GST, grand total. Lines show product, qty, purchase price, GST %, MRP, selling price, batch, expiry, GST-inclusive line total. Missing optional values show —. Edit is shown only when `can('edit', 'purchase')` and the purchase is not cancelled. Print hides actions (`no-print`) and avoids breaking cards.
 
@@ -105,9 +112,9 @@ DB_HOST=127.0.0.1 DB_PORT=61064 DB_USER=db DB_PASSWORD=db DB_NAME=db
 ./venv/bin/python -m pytest tests/test_purchases.py tests/test_totals.py tests/test_purchase_quick_add.py -q --tb=short
 ```
 
-**Result: 23 passed in 6.04s.**
+**Result: 24 passed in 6.81s.**
 
-View coverage: same-tenant detail, cross-tenant and missing-id 404, cancelled purchase hides Edit, staff/`can` false hides Edit, optional MRP/batch/expiry, GST-inclusive display when stored `line_total` is exclusive, header totals unchanged, backfill updates exclusive rows then no-ops.
+View coverage: same-tenant detail, cross-tenant and missing-id 404, cancelled purchase hides Edit, staff/`can` false hides Edit, optional MRP/batch/expiry, four line-total cases (inclusive, exclusive, NULL with valid inputs, inconsistent stored 150), header totals unchanged by view and backfill, backfill reports `updated_ids` / `skipped_other_ids` and `tenant_id:purchase_id:item_id` refs.
 
 Earlier eligibility/GST suites (`test_purchases.py` plus product/vendor files) last recorded **79 passed in 17.39s**.
 

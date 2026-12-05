@@ -59,6 +59,12 @@
   </div>
 </div>
 
+{% if purchase.needs_review %}
+<div class="alert alert-warning purchase-view-card" role="alert">
+  One or more lines have a stored total that does not match the GST-inclusive or GST-exclusive amount. Those lines need financial review.
+</div>
+{% endif %}
+
 <div class="page-card mb-3 purchase-view-card">
   <div class="page-card-title">Items</div>
   <div class="table-responsive">
@@ -79,7 +85,7 @@
       </thead>
       <tbody>
         {% for item in items %}
-        <tr>
+        <tr{% if item.needs_review %} class="table-warning"{% endif %}>
           <td>{{ loop.index }}</td>
           <td>{{ item.product_name or "—" }}</td>
           <td class="text-end">{{ item.display_qty if item.display_qty is not none else (item.quantity if item.quantity is not none else "—") }}</td>
@@ -89,7 +95,20 @@
           <td class="text-end">{% if item.selling_price is not none %}₹ {{ "%.2f"|format(item.selling_price) }}{% else %}—{% endif %}</td>
           <td>{{ item.batch_no or "—" }}</td>
           <td>{{ item.expiry_date or "—" }}</td>
-          <td class="text-end">₹ {{ "%.2f"|format(item.display_line_total) }}</td>
+          <td class="text-end">
+            {% if item.needs_review %}
+              <span class="badge text-bg-warning">Needs review</span>
+              {% if item.stored_line_total is not none %}
+              <div class="small text-muted">Stored ₹ {{ "%.2f"|format(item.stored_line_total) }}</div>
+              {% else %}
+              <div class="small text-muted">Stored total missing</div>
+              {% endif %}
+            {% elif item.display_line_total is not none %}
+              ₹ {{ "%.2f"|format(item.display_line_total) }}
+            {% else %}
+              —
+            {% endif %}
+          </td>
         </tr>
         {% else %}
         <tr><td colspan="10" class="text-center text-muted py-4">No items.</td></tr>

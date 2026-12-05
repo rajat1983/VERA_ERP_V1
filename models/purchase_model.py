@@ -10,7 +10,11 @@ from utils.product_validate import parse_money, parse_qty, parse_tax_rate
 from utils.schema import purchase_invoice_uniques_ready
 from utils.shop_type import requires_batch_expiry
 from utils.tenant import tid
-from utils.totals import calculate_document_totals, purchase_inclusive_line_total
+from utils.totals import (
+    calculate_document_totals,
+    exclusive_purchase_line_amount,
+    purchase_inclusive_line_total,
+)
 
 PURCHASE_STOCK_INELIGIBLE_TYPES = frozenset(("service",))
 
@@ -462,22 +466,103 @@ def _format_view_qty(value):
     return text or "0"
 
 
+def _blank(value):
+    if value is None:
+        return True
+    if isinstance(value, str) and not value.strip():
+        return True
+    return False
+
+
+def _money_or_none(value):
+    if _blank(value):
+        return None
+    try:
+        return exclusive_purchase_line_amount(1, value)
+    except ValueError:
+        return None
+
+
+def _exclusive_inclusive_or_none(qty, price, tax_rate):
+    if _blank(qty) or _blank(price) or _blank(tax_rate):
+        return None, None
+    try:
+        exclusive = exclusive_purchase_line_amount(qty, price)
+        inclusive = purchase_inclusive_line_total(qty, price, tax_rate)
+        return exclusive, inclusive
+    except ValueError:
+        return None, None
+
+
+def classify_purchase_line_total(qty, price, tax_rate, stored_line_total):
+    """Classify a stored purchase line total without changing header amounts.
+
+    Returns source, display amount, stored amount, and needs_review.
+    """
+    exclusive, inclusive = _exclusive_inclusive_or_none(qty, price, tax_rate)
+    stored = _money_or_none(stored_line_total)
+    inputs_valid = exclusive is not None and inclusive is not None
+
+    if stored is None and _blank(stored_line_total):
+        if inputs_valid:
+            return {
+                "source": "calculated_from_null",
+                "display_line_total": float(inclusive),
+                "stored_line_total": None,
+                "needs_review": False,
+            }
+        return {
+            "source": "needs_review",
+            "display_line_total": None,
+            "stored_line_total": None,
+            "needs_review": True,
+        }
+
+    if inputs_valid and stored == inclusive:
+        return {
+            "source": "stored_inclusive",
+            "display_line_total": float(stored),
+            "stored_line_total": float(stored),
+            "needs_review": False,
+        }
+    if inputs_valid and stored == exclusive:
+        return {
+            "source": "stored_exclusive",
+            "display_line_total": float(inclusive),
+            "stored_line_total": float(stored),
+            "needs_review": False,
+        }
+    return {
+        "source": "needs_review",
+        "display_line_total": None,
+        "stored_line_total": float(stored) if stored is not None else None,
+        "needs_review": True,
+    }
+
+
 def present_purchase_view(purchase, items):
     """Add display fields. Header totals stay as stored."""
     purchase = dict(purchase or {})
     presented = []
+    needs_review = False
     for raw in items or []:
         item = dict(raw)
         qty = item.get("quantity")
         if qty in (None, ""):
             qty = item.get("qty")
-        item["display_qty"] = _format_view_qty(qty)
-        item["display_line_total"] = float(
-            purchase_inclusive_line_total(qty or 0, item.get("price") or 0, item.get("tax_rate") or 0)
+        item["display_qty"] = _format_view_qty(qty) if not _blank(qty) else None
+        classified = classify_purchase_line_total(
+            qty, item.get("price"), item.get("tax_rate"), item.get("line_total")
         )
+        item["line_total_source"] = classified["source"]
+        item["display_line_total"] = classified["display_line_total"]
+        item["stored_line_total"] = classified["stored_line_total"]
+        item["needs_review"] = classified["needs_review"]
+        needs_review = needs_review or classified["needs_review"]
         presented.append(item)
     purchase["item_count"] = len(presented)
     purchase["display_date"] = _format_view_date(purchase.get("purchase_date"))
+    purchase["needs_review"] = needs_review
     return purchase, presented
 
 
