@@ -92,7 +92,7 @@
         <div class="dash-kpi-value">₹ {{ "{:,.2f}".format(kpi.profit) }}</div>
         {{ delta_chip(kpi.profit_delta) }}
         {% if kpi.profit_quality == 'estimated' %}
-        <div class="dash-kpi-hint">Estimated · {{ kpi.profit_estimated_lines }} line{{ 's' if kpi.profit_estimated_lines != 1 else '' }} use backfilled current cost, not cost at sale</div>
+        <div class="dash-kpi-hint">Estimated · {{ kpi.profit_estimated_lines }} line{{ 's' if kpi.profit_estimated_lines != 1 else '' }} are not cost-at-sale (backfill or invoice edit)</div>
         {% else %}
         <div class="dash-kpi-hint">Verified · cost captured at sale, ex-GST after discounts</div>
         {% endif %}

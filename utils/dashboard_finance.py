@@ -5,6 +5,36 @@ from decimal import Decimal, ROUND_HALF_UP
 TWOPLACE = Decimal("0.01")
 ZERO = Decimal("0.00")
 
+ORIGIN_CAPTURED = "captured"
+ORIGIN_BACKFILL = "backfill"
+ORIGIN_REVISED = "revised"
+
+
+def unit_cost_on_invoice_edit(existing_line, current_product_cost):
+    """
+    Policy when an invoice is edited and lines are rewritten.
+
+    - Product already on this invoice: keep stored unit_cost and origin
+      (qty/price changes do not rewrite historical cost).
+    - New product on this invoice: store current product cost with origin
+      'revised' (edit-time cost). Never labelled captured.
+    - Existing line with no stored cost: treat as new (revised).
+    """
+    current = money(current_product_cost)
+    if not existing_line:
+        return float(current), ORIGIN_REVISED
+    stored = existing_line.get("unit_cost")
+    if stored is None:
+        return float(current), ORIGIN_REVISED
+    origin = (existing_line.get("unit_cost_origin") or "").strip() or ORIGIN_BACKFILL
+    if origin == ORIGIN_CAPTURED:
+        kept_origin = ORIGIN_CAPTURED
+    elif origin == ORIGIN_REVISED:
+        kept_origin = ORIGIN_REVISED
+    else:
+        kept_origin = ORIGIN_BACKFILL
+    return float(money(stored)), kept_origin
+
 
 def money(value):
     if value is None:

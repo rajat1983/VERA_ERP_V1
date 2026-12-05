@@ -3,6 +3,7 @@ from datetime import datetime
 from utils.ownership import require_customer
 from utils.tenant import tid
 from utils.totals import calculate_document_totals
+from utils.dashboard_finance import unit_cost_on_invoice_edit
 
 
 def _next_invoice_number(cur):
@@ -429,7 +430,7 @@ def update_sale(sale_id, customer_id, discount, items):
             )
             prod = cur.fetchone()
             item["tax_rate"] = float(prod["tax_rate"] if prod else 0)
-            item["unit_cost"] = float(prod["cost_price"] if prod and prod["cost_price"] is not None else 0)
+            item["_current_cost"] = float(prod["cost_price"] if prod and prod["cost_price"] is not None else 0)
 
         totals = calculate_document_totals(items, discount)
 
@@ -438,12 +439,21 @@ def update_sale(sale_id, customer_id, discount, items):
         # ==========================================
 
         cur.execute("""
-            SELECT product_id, qty
+            SELECT product_id, qty, unit_cost, unit_cost_origin
             FROM sale_items
-            WHERE sale_id = %s
-        """, (sale_id,))
+            WHERE sale_id = %s AND tenant_id = %s
+        """, (sale_id, tid()))
 
         old_items = cur.fetchall()
+        old_by_product = {int(row["product_id"]): row for row in old_items}
+
+        for item in items:
+            cost, origin = unit_cost_on_invoice_edit(
+                old_by_product.get(int(item["product_id"])),
+                item["_current_cost"],
+            )
+            item["unit_cost"] = cost
+            item["unit_cost_origin"] = origin
 
         # ==========================================
         # 2. Restore Old Stock
@@ -500,8 +510,8 @@ def update_sale(sale_id, customer_id, discount, items):
 
         cur.execute("""
             DELETE FROM sale_items
-            WHERE sale_id = %s
-        """, (sale_id,))
+            WHERE sale_id = %s AND tenant_id = %s
+        """, (sale_id, tid()))
 
         # ==========================================
         # 4. Update Sale Header
@@ -526,23 +536,18 @@ def update_sale(sale_id, customer_id, discount, items):
         ))
 
         if cur.rowcount == 0:
-            cur.execute("""
+            cur.execute(
+                """
                 SELECT invoice_no
                 FROM sales
                 WHERE id = %s AND tenant_id = %s
-            """, (sale_id, tid()))
-
+                """,
+                (sale_id, tid()),
+            )
             sale = cur.fetchone()
-
-            invoice_no = (
-                sale["invoice_no"]
-                if sale
-                else f"#{sale_id}"
-            )
-
-            raise ValueError(
-                f"Invoice {invoice_no} could not be updated."
-            )
+            if not sale:
+                raise ValueError(f"Invoice #{sale_id} could not be updated.")
+            # Unchanged header values yield rowcount 0; the invoice still belongs to this tenant.
 
         # ==========================================
         # 5. Insert New Sale Items
@@ -584,7 +589,7 @@ def update_sale(sale_id, customer_id, discount, items):
                     unit_cost,
                     unit_cost_origin
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, 'captured')
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """, (
                 tid(),
                 sale_id,
@@ -593,6 +598,7 @@ def update_sale(sale_id, customer_id, discount, items):
                 item["price"],
                 item["line_total"],
                 item.get("unit_cost"),
+                item.get("unit_cost_origin"),
             ))
 
             # Stock Movement - New Sale Quantity

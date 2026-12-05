@@ -6,7 +6,12 @@ from flask import g, session
 
 from utils.dashboard_dates import resolve_date_scope
 from services.dashboard.business_health_service import stock_health_deductions
-from utils.dashboard_finance import allocated_discount, line_gross_profit, period_delta
+from utils.dashboard_finance import (
+    allocated_discount,
+    line_gross_profit,
+    period_delta,
+    unit_cost_on_invoice_edit,
+)
 from utils.tenant import tid
 from config.business_health_rules import BUSINESS_HEALTH
 
@@ -49,6 +54,21 @@ def test_profit_discount_and_gst_excluded():
     # net 180-80=100 and 45-20=25
     assert p1 == Decimal("100.00")
     assert p2 == Decimal("25.00")
+
+
+def test_invoice_edit_unit_cost_policy():
+    kept = unit_cost_on_invoice_edit(
+        {"unit_cost": 40, "unit_cost_origin": "captured"}, 999
+    )
+    assert kept == (40.0, "captured")
+    backfill = unit_cost_on_invoice_edit(
+        {"unit_cost": 12, "unit_cost_origin": "backfill"}, 50
+    )
+    assert backfill == (12.0, "backfill")
+    added = unit_cost_on_invoice_edit(None, 77)
+    assert added == (77.0, "revised")
+    missing_cost = unit_cost_on_invoice_edit({"unit_cost": None, "unit_cost_origin": "captured"}, 9)
+    assert missing_cost == (9.0, "revised")
 
 
 def test_period_delta():
@@ -151,10 +171,16 @@ def _ensure_core_tables(cur):
             total_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
             sale_status VARCHAR(20) NOT NULL DEFAULT 'Confirmed',
             payment_status VARCHAR(20) NOT NULL DEFAULT 'Pending',
-            paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0
+            paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+            discount DECIMAL(10,2) NOT NULL DEFAULT 0
         )
         """
     )
+    cur.execute("SHOW COLUMNS FROM sales LIKE 'discount'")
+    if not cur.fetchone():
+        cur.execute(
+            "ALTER TABLE sales ADD COLUMN discount DECIMAL(10,2) NOT NULL DEFAULT 0"
+        )
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS sale_items (
@@ -198,6 +224,19 @@ def _ensure_core_tables(cur):
         )
         """
     )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS stock_movements (
+            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            tenant_id INT NOT NULL,
+            product_id INT NOT NULL,
+            movement_type VARCHAR(40) NOT NULL,
+            quantity DECIMAL(12,3) NOT NULL,
+            reference_id INT DEFAULT NULL,
+            reference_type VARCHAR(40) DEFAULT NULL
+        )
+        """
+    )
 
 
 def _cleanup_dash(codes):
@@ -218,6 +257,7 @@ def _cleanup_dash(codes):
         if ids:
             fmt = ",".join(["%s"] * len(ids))
             for table in (
+                "stock_movements",
                 "pos_payments",
                 "pos_sale_items",
                 "pos_sales",
@@ -526,6 +566,170 @@ def test_recent_payments_include_pos(dash_tenants):
             pos_row = next(r for r in rows if r["source"] == "POS")
             assert pos_row["payment_mode"] == "UPI"
             assert pos_row["invoice_no"] == "POS-DA-RP"
+        finally:
+            cur.close()
+            conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_update_sale_keeps_captured_cost_after_product_cost_change(dash_tenants):
+    from db import get_db_connection
+    from models.dashboard_model import DashboardQueries
+    from models.sales_model import update_sale
+
+    tenant_a, tenant_b = dash_tenants
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        sale_id = _seed_sale(
+            cur,
+            tenant_a["id"],
+            "DA-EDIT",
+            100,
+            "Confirmed",
+            unit_cost=40,
+            price=100,
+            qty=1,
+            origin="captured",
+        )
+        cur.execute(
+            "SELECT customer_id FROM sales WHERE id=%s AND tenant_id=%s",
+            (sale_id, tenant_a["id"]),
+        )
+        customer_id = cur.fetchone()["customer_id"]
+        cur.execute(
+            "SELECT product_id FROM sale_items WHERE sale_id=%s AND tenant_id=%s",
+            (sale_id, tenant_a["id"]),
+        )
+        product_id = cur.fetchone()["product_id"]
+        cur.execute(
+            "UPDATE products SET cost_price=5 WHERE id=%s AND tenant_id=%s",
+            (product_id, tenant_a["id"]),
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+    ctx = _flask_ctx(tenant_a["id"])
+    try:
+        update_sale(
+            sale_id,
+            customer_id,
+            0,
+            [{"product_id": product_id, "qty": 1, "price": 100}],
+        )
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT unit_cost, unit_cost_origin
+                FROM sale_items
+                WHERE sale_id=%s AND tenant_id=%s
+                """,
+                (sale_id, tenant_a["id"]),
+            )
+            line = cur.fetchone()
+            assert float(line["unit_cost"]) == 40.0
+            assert line["unit_cost_origin"] == "captured"
+            today = date.today().isoformat()
+            profit = DashboardQueries(cur).gross_profit(today, today)
+            assert profit["amount"] == 60.0
+            assert profit["quality"] == "verified"
+        finally:
+            cur.close()
+            conn.close()
+    finally:
+        ctx.pop()
+
+    ctx = _flask_ctx(tenant_b["id"])
+    try:
+        with pytest.raises(ValueError, match="Sale not found"):
+            update_sale(
+                sale_id,
+                customer_id,
+                0,
+                [{"product_id": product_id, "qty": 1, "price": 100}],
+            )
+    finally:
+        ctx.pop()
+
+
+def test_update_sale_new_line_is_revised_not_captured(dash_tenants):
+    from db import get_db_connection
+    from models.sales_model import update_sale
+
+    tenant_a, _tenant_b = dash_tenants
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        sale_id = _seed_sale(
+            cur,
+            tenant_a["id"],
+            "DA-NEWL",
+            100,
+            "Confirmed",
+            unit_cost=40,
+            price=100,
+            qty=1,
+            origin="captured",
+        )
+        cur.execute(
+            "SELECT customer_id FROM sales WHERE id=%s AND tenant_id=%s",
+            (sale_id, tenant_a["id"]),
+        )
+        customer_id = cur.fetchone()["customer_id"]
+        cur.execute(
+            "SELECT product_id FROM sale_items WHERE sale_id=%s AND tenant_id=%s",
+            (sale_id, tenant_a["id"]),
+        )
+        old_product = cur.fetchone()["product_id"]
+        cur.execute(
+            """
+            INSERT INTO products (tenant_id, name, sku, cost_price, selling_price, stock_qty, status, low_stock_threshold)
+            VALUES (%s, 'New line SKU', 'DA-NEWL-2', 22, 50, 20, 'active', 0)
+            """,
+            (tenant_a["id"],),
+        )
+        new_product = cur.lastrowid
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+    ctx = _flask_ctx(tenant_a["id"])
+    try:
+        update_sale(
+            sale_id,
+            customer_id,
+            0,
+            [
+                {"product_id": old_product, "qty": 2, "price": 100},
+                {"product_id": new_product, "qty": 1, "price": 50},
+            ],
+        )
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT product_id, qty, unit_cost, unit_cost_origin
+                FROM sale_items
+                WHERE sale_id=%s AND tenant_id=%s
+                ORDER BY id
+                """,
+                (sale_id, tenant_a["id"]),
+            )
+            rows = {int(r["product_id"]): r for r in cur.fetchall()}
+            old_line = rows[int(old_product)]
+            new_line = rows[int(new_product)]
+            assert float(old_line["qty"]) == 2
+            assert float(old_line["unit_cost"]) == 40.0
+            assert old_line["unit_cost_origin"] == "captured"
+            assert float(new_line["unit_cost"]) == 22.0
+            assert new_line["unit_cost_origin"] == "revised"
         finally:
             cur.close()
             conn.close()
