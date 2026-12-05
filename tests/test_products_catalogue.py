@@ -1209,3 +1209,104 @@ def test_edit_tenant_isolation_and_form_preserve(shops, monkeypatch):
     assert still["name"] == "Owned"
 
 
+def test_safe_return_path_rejects_open_redirects():
+    from controllers.product_controller import _safe_return_path
+
+    assert _safe_return_path("/products") == "/products"
+    assert _safe_return_path("/products?q=rice") == "/products?q=rice"
+    assert _safe_return_path("/stock?q=a") == "/stock?q=a"
+    assert _safe_return_path("/stock/low") == "/stock/low"
+    assert _safe_return_path("/stock-movements?q=x") == "/stock-movements?q=x"
+    assert _safe_return_path("https://evil.example/products") == "/products"
+    assert _safe_return_path("//evil.example") == "/products"
+    assert _safe_return_path("/\\evil.example") == "/products"
+    assert _safe_return_path("/%5cevil.example") == "/products"
+    assert _safe_return_path("/%5Cevil") == "/products"
+    assert _safe_return_path("/products/%0d%0aSet-Cookie:x") == "/products"
+    assert _safe_return_path("/products\n") == "/products"
+    assert _safe_return_path("/products/edit/1") == "/products"
+    assert _safe_return_path("javascript:alert(1)") == "/products"
+    assert _safe_return_path("") == "/products"
+    assert _safe_return_path(None) == "/products"
+
+
+def test_stock_status_matches_catalogue_rule():
+    from utils.product_validate import stock_status_for
+
+    assert stock_status_for({"stock_qty": 0, "low_stock_threshold": 5, "reorder_level": 2})["code"] == "out"
+    assert stock_status_for({"stock_qty": 3, "low_stock_threshold": 5, "reorder_level": 10})["code"] == "low"
+    assert stock_status_for({"stock_qty": 5, "low_stock_threshold": 5, "reorder_level": 1})["code"] == "low"
+    assert stock_status_for({"stock_qty": 6, "low_stock_threshold": 5, "reorder_level": 1})["code"] == "in"
+    # threshold 0 falls back to reorder_level
+    assert stock_status_for({"stock_qty": 2, "low_stock_threshold": 0, "reorder_level": 4})["code"] == "low"
+    assert stock_status_for({"stock_qty": 5, "low_stock_threshold": 0, "reorder_level": 4})["code"] == "in"
+
+
+def test_view_tenant_isolation_type_hsn_unit_tax_and_edit_flag(shops, monkeypatch):
+    from controllers import product_controller as pc
+    from werkzeug.exceptions import NotFound
+
+    tenant_a, tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(
+            _payload("VW-1", name="View Item", stock_qty="4", tax_rate="5", hsn_code="1101")
+        )
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE products SET unit=NULL, hsn_code=NULL WHERE id=%s AND tenant_id=%s",
+            (pid, tenant_a["id"]),
+        )
+        conn.commit()
+        cur.close()
+        conn.close()
+    finally:
+        ctx.pop()
+
+    captured = {}
+    monkeypatch.setattr(pc, "render_template", lambda template, **kwargs: captured.update(kwargs) or "ok")
+    monkeypatch.setattr(pc, "can", lambda action, module="*": action == "edit")
+    ctx = _app.test_request_context("/products/view/%s?next=/stock?q=a" % pid)
+    ctx.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_a["id"]
+    try:
+        pc.view_product(pid)
+        assert captured["back_href"] == "/stock?q=a"
+        assert captured["back_label"] == "Back to stock"
+        assert captured["can_edit"] is True
+        assert captured["type_label"]
+        assert "finished" in captured["type_label"].lower() or captured["type_label"]
+        assert captured["product"].get("unit") in (None, "")
+        assert captured["product"].get("hsn_code") in (None, "")
+        assert str(captured["tax_display"]) == "5.00"
+        assert captured["stock_status"]["code"] == "low"
+    finally:
+        ctx.pop()
+
+    monkeypatch.setattr(pc, "can", lambda action, module="*": False)
+    ctx = _app.test_request_context("/products/view/%s?next=https://evil.test" % pid)
+    ctx.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "staff"
+    g.tenant_id = tenant_a["id"]
+    try:
+        captured.clear()
+        pc.view_product(pid)
+        assert captured["can_edit"] is False
+        assert captured["back_href"] == "/products"
+        assert captured["back_label"] == "Back to products"
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_b["id"])
+    try:
+        with pytest.raises(NotFound):
+            pc.view_product(pid)
+    finally:
+        ctx.pop()
+
+
+

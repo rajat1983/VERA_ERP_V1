@@ -165,3 +165,80 @@ def validate_product_numbers(data, opening_stock=True, require_masters=False):
         out["unit"] = unit
         out["product_type"] = product_type
     return out
+
+
+def format_money_display(value):
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not amount.is_finite():
+        return None
+    return amount.quantize(MONEY, rounding=ROUND_HALF_UP)
+
+
+def format_qty_display(value):
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        qty = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not qty.is_finite():
+        return None
+    qty = qty.quantize(QTY, rounding=ROUND_HALF_UP)
+    if qty == qty.to_integral_value():
+        return str(int(qty))
+    text = format(qty, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def catalogue_stock_threshold(low_stock_threshold, reorder_level):
+    try:
+        low = Decimal(str(low_stock_threshold if low_stock_threshold not in (None, "") else 0))
+    except (InvalidOperation, ValueError, TypeError):
+        low = ZERO
+    if low > 0:
+        return low
+    try:
+        reorder = Decimal(str(reorder_level if reorder_level not in (None, "") else 0))
+    except (InvalidOperation, ValueError, TypeError):
+        reorder = ZERO
+    return reorder
+
+
+def stock_status_for(product):
+    """Match Products list / catalogue KPI: qty<=0 out; else qty<=threshold low."""
+    try:
+        qty = Decimal(str((product or {}).get("stock_qty") if product else 0) or 0)
+    except (InvalidOperation, ValueError, TypeError):
+        qty = ZERO
+    if not qty.is_finite():
+        qty = ZERO
+    threshold = catalogue_stock_threshold(
+        (product or {}).get("low_stock_threshold"),
+        (product or {}).get("reorder_level"),
+    )
+    qty_label = format_qty_display(qty) or "0"
+    if qty <= 0:
+        return {
+            "code": "out",
+            "label": "Out of Stock",
+            "qty_label": qty_label,
+            "badge": "danger",
+        }
+    if qty <= threshold:
+        return {
+            "code": "low",
+            "label": "Low Stock",
+            "qty_label": qty_label,
+            "badge": "warning",
+        }
+    return {
+        "code": "in",
+        "label": "In Stock",
+        "qty_label": qty_label,
+        "badge": "success",
+    }

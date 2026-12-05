@@ -1,125 +1,138 @@
 {% extends "base.html" %}
-{% block title %}Product — VERA ERP{% endblock %}
+{% block title %}{{ product.name }} — VERA ERP{% endblock %}
 {% block page_title %}Products{% endblock %}
 {% block content %}
 
+<div class="text-muted small mb-2">Products <span class="mx-1">›</span> Details</div>
 <div class="page-header">
   <div>
     <h1>Product details</h1>
     <p>{{ product.name }}</p>
   </div>
+  <div class="d-flex flex-wrap gap-2">
+    {% if product.status == "active" %}
+    <span class="badge bg-success">Active</span>
+    {% else %}
+    <span class="badge bg-secondary">Inactive</span>
+    {% endif %}
+    {% if stock_status.code == "out" %}
+    <span class="badge bg-danger">{{ stock_status.label }}</span>
+    {% elif stock_status.code == "low" %}
+    <span class="badge bg-warning text-dark">{{ stock_status.label }}</span>
+    {% else %}
+    <span class="badge bg-success">{{ stock_status.label }}</span>
+    {% endif %}
+  </div>
 </div>
 
 <div class="page-card">
   <div class="card-body">
-    <div class="row">
-      <div class="col-md-6">
-        <div class="text-center mb-4">
-          {% if product.image %}
-          <img
-            src="{{ url_for('static', filename='uploads/products/' + product.image) }}"
-            class="img-thumbnail"
-            alt="{{ product.name }}"
-            style="max-height:220px;">
-          {% else %}
-          <div class="product-placeholder-large">
-            <i class="bi bi-box-seam"></i>
-            <div class="mt-2 text-muted">No Product Image</div>
-          </div>
-          {% endif %}
+    <div class="row g-4">
+      <div class="col-lg-4 text-center">
+        {% if product.image %}
+        <img
+          src="{{ url_for('static', filename='uploads/products/' + product.image) }}"
+          class="img-thumbnail"
+          alt="{{ product.name }}"
+          style="max-width:100%;max-height:240px;object-fit:contain;">
+        {% else %}
+        <div class="product-placeholder-large mx-auto">
+          <i class="bi bi-box-seam"></i>
+          <div class="mt-2 text-muted">No Product Image</div>
         </div>
-        <table class="table table-borderless">
-          <tr>
-            <th width="40%">Vendor</th>
-            <td>{{ product.vendor_name or '—' }}</td>
-          </tr>
-          <tr>
-            <th>Product Name</th>
-            <td>{{ product.name }}</td>
-          </tr>
-          <tr>
-            <th>Short name</th>
-            <td>{{ product.short_name or '—' }}</td>
-          </tr>
-          <tr>
-            <th>Brand</th>
-            <td>{{ product.brand or '—' }}</td>
-          </tr>
-          <tr>
-            <th>Category</th>
-            <td>{{ product.category or '—' }}</td>
-          </tr>
-          <tr>
-            <th>Product type</th>
-            <td>{{ product.product_type or '—' }}</td>
-          </tr>
-          <tr>
-            <th>SKU</th>
-            <td>{{ product.sku }}</td>
-          </tr>
-          <tr>
-            <th>Barcode</th>
-            <td>{{ product.barcode or '—' }}</td>
-          </tr>
-          <tr>
-            <th>Status</th>
-            <td>
-              {% if product.status == "active" %}
-              <span class="badge bg-success">Active</span>
-              {% else %}
-              <span class="badge bg-danger">Inactive</span>
-              {% endif %}
-            </td>
-          </tr>
-        </table>
+        {% endif %}
       </div>
-      <div class="col-md-6">
-        <table class="table table-borderless">
-          <tr>
-            <th width="40%">Purchase Price</th>
-            <td>₹ {{ "%.2f"|format(product.cost_price) }}</td>
-          </tr>
-          <tr>
-            <th>Selling Price</th>
-            <td>₹ {{ "%.2f"|format(product.selling_price) }}</td>
-          </tr>
-          <tr>
-            <th>MRP</th>
-            <td>{% if product.mrp is not none %}₹ {{ "%.2f"|format(product.mrp) }}{% else %}—{% endif %}</td>
-          </tr>
-          <tr>
-            <th>Current Stock</th>
-            <td>
-              {% if product.stock_qty <= product.reorder_level %}
-              <span class="badge bg-danger">{{ product.stock_qty }}</span>
-              {% else %}
-              <span class="badge bg-success">{{ product.stock_qty }}</span>
-              {% endif %}
-            </td>
-          </tr>
-          <tr>
-            <th>Reorder Level</th>
-            <td>{{ product.reorder_level }}</td>
-          </tr>
-          <tr>
-            <th>Minimum Stock</th>
-            <td>{{ product.low_stock_threshold or 0 }}</td>
-          </tr>
-          <tr>
-            <th>Unit</th>
-            <td>{{ product.unit or 'pcs' }}</td>
-          </tr>
-          <tr>
-            <th>Description</th>
-            <td>{{ product.description or '—' }}</td>
-          </tr>
-        </table>
+      <div class="col-lg-8">
+        <div class="row g-3">
+          <div class="col-sm-6">
+            <div class="text-muted small">Product name</div>
+            <div class="fw-semibold">{{ product.name }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">Short name</div>
+            <div>{{ product.short_name or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">Brand</div>
+            <div>{{ product.brand or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">Category</div>
+            <div>{{ product.category or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">Product type</div>
+            <div>{{ type_label or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">Vendor</div>
+            <div>{{ product.vendor_name or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">SKU</div>
+            <div>{{ product.sku or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">Barcode</div>
+            <div>{{ product.barcode or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">Unit</div>
+            <div>{{ product.unit or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">HSN</div>
+            <div>{{ product.hsn_code or '—' }}</div>
+          </div>
+          <div class="col-sm-6">
+            <div class="text-muted small">GST / tax rate</div>
+            <div>{% if tax_display is not none %}{{ tax_display }}%{% else %}—{% endif %}</div>
+          </div>
+        </div>
       </div>
     </div>
 
     <hr>
 
-    <div class="alert alert-info">
+    <h2 class="h6 text-primary mb-3"><i class="bi bi-boxes"></i> Stock and prices</h2>
+    <p class="text-muted small">Prices come from purchases. Stock is updated from purchases, sales, POS and stock adjustments.</p>
+    <div class="row g-3">
+      <div class="col-sm-6 col-lg-3">
+        <div class="text-muted small">Current stock</div>
+        <div>
+          <span class="badge bg-{{ stock_status.badge }}{% if stock_status.code == 'low' %} text-dark{% endif %}">
+            {{ stock_status.qty_label }} · {{ stock_status.label }}
+          </span>
+        </div>
+      </div>
+      <div class="col-sm-6 col-lg-3">
+        <div class="text-muted small">Reorder level</div>
+        <div>{{ product.reorder_level if product.reorder_level is not none else '—' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-3">
+        <div class="text-muted small">Minimum stock</div>
+        <div>{{ product.low_stock_threshold if product.low_stock_threshold is not none else '—' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-3">
+        <div class="text-muted small">Purchase price</div>
+        <div>{% if cost_display is not none %}₹ {{ cost_display }}{% else %}—{% endif %}</div>
+      </div>
+      <div class="col-sm-6 col-lg-3">
+        <div class="text-muted small">Selling price</div>
+        <div>{% if selling_display is not none %}₹ {{ selling_display }}{% else %}—{% endif %}</div>
+      </div>
+      <div class="col-sm-6 col-lg-3">
+        <div class="text-muted small">MRP</div>
+        <div>{% if mrp_display is not none %}₹ {{ mrp_display }}{% else %}—{% endif %}</div>
+      </div>
+    </div>
+
+    <hr>
+    <div class="text-muted small">Description</div>
+    <div>{{ product.description or '—' }}</div>
+
+    <hr>
+    <div class="alert alert-info mb-0">
       <strong>Coming Soon</strong>
       <ul class="mb-0 mt-2">
         <li>Purchase History</li>
@@ -128,12 +141,13 @@
         <li>Price History</li>
       </ul>
     </div>
-
-    <div class="text-end">
-      {% if can('edit', 'product') %}
-      <a href="/products/edit/{{ product.id }}" class="btn btn-warning">Edit</a>
+  </div>
+  <div class="card-footer bg-white">
+    <div class="d-flex flex-wrap gap-2 justify-content-between">
+      <a href="{{ back_href }}" class="btn btn-outline-secondary">{{ back_label }}</a>
+      {% if can_edit %}
+      <a href="{{ url_for('product.edit_product', id=product.id) }}" class="btn btn-warning">Edit</a>
       {% endif %}
-      <a href="{{ back_href }}" class="btn btn-secondary">{{ back_label }}</a>
     </div>
   </div>
 </div>

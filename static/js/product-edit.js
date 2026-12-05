@@ -24,6 +24,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }
         if (error) {
             error.hidden = ok;
+            error.classList.toggle("d-block", !ok);
         }
         return ok;
     }

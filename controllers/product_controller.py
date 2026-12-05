@@ -16,7 +16,17 @@ from flask import (
 )
 from models import product_model
 from utils.product_import import import_rows, parse_upload, sample_csv_bytes
-from utils.product_validate import page_window, parse_limit, parse_page, validate_product_numbers
+from urllib.parse import unquote
+
+from utils.permissions import can
+from utils.product_validate import (
+    format_money_display,
+    page_window,
+    parse_limit,
+    parse_page,
+    stock_status_for,
+    validate_product_numbers,
+)
 from utils.uploads import delete_product_image, save_product_image
 
 product_bp = Blueprint("product", __name__)
@@ -580,12 +590,60 @@ def api_quick_add_product():
         unit=row.get("unit") or unit,
     )
 
-def _safe_return_path(value, default="/products"):
-    if not value or not isinstance(value, str):
+_ALLOWED_RETURN_DEFAULT = "/products"
+
+
+def _has_unsafe_return_chars(text):
+    if "\\" in text or ":" in text:
+        return True
+    return any(ord(ch) < 32 or ch == "\x7f" for ch in text)
+
+
+def _allowed_return_path(path):
+    stripped = path.rstrip("/") or "/"
+    if stripped == "/products":
+        return True
+    if stripped == "/stock-movements":
+        return True
+    if stripped == "/stock" or path.startswith("/stock/"):
+        return True
+    return False
+
+
+def _safe_return_path(value, default=_ALLOWED_RETURN_DEFAULT):
+    if not isinstance(value, str) or not value.strip():
         return default
-    if not value.startswith("/") or value.startswith("//") or ":" in value:
+    raw = value.strip()
+    decoded = raw
+    for _ in range(4):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if _has_unsafe_return_chars(raw) or _has_unsafe_return_chars(decoded):
         return default
-    return value
+    if not decoded.startswith("/") or decoded.startswith("//"):
+        return default
+    path, _sep, query = decoded.partition("?")
+    path = path.split("#", 1)[0]
+    if not path.startswith("/") or path.startswith("//") or _has_unsafe_return_chars(path):
+        return default
+    if not _allowed_return_path(path):
+        return default
+    if query:
+        if _has_unsafe_return_chars(query):
+            return default
+        return path + "?" + query
+    return path
+
+
+def _back_label_for(href):
+    path = (href or "").split("?", 1)[0]
+    if path.startswith("/stock-movements"):
+        return "Back to movements"
+    if path == "/stock" or path.startswith("/stock/"):
+        return "Back to stock"
+    return "Back to products"
 
 
 @product_bp.route("/products/view/<int:id>")
@@ -596,16 +654,20 @@ def view_product(id):
         abort(404)
 
     back_href = _safe_return_path(request.args.get("next"), "/products")
-    if back_href.startswith("/stock-movements"):
-        back_label = "Back to movements"
-    elif back_href.startswith("/stock"):
-        back_label = "Back to stock"
-    else:
-        back_label = "Back to products"
+    type_label = product_model.type_display_name(product.get("product_type"))
+    if not (type_label or "").strip():
+        type_label = None
 
     return render_template(
         "products/view.html",
         product=product,
+        type_label=type_label,
+        stock_status=stock_status_for(product),
+        cost_display=format_money_display(product.get("cost_price")),
+        selling_display=format_money_display(product.get("selling_price")),
+        mrp_display=format_money_display(product.get("mrp")),
+        tax_display=format_money_display(product.get("tax_rate")),
         back_href=back_href,
-        back_label=back_label,
+        back_label=_back_label_for(back_href),
+        can_edit=can("edit", "product"),
     )

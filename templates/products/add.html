@@ -115,7 +115,7 @@
                                   <input type="text" id="category_search" name="category_search" class="form-control" value="{{ f.category_search or f.category or '' }}" placeholder="Select an option" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="category_results">
                                   <div id="category_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
-                                <div class="invalid-feedback d-block" id="category_error" hidden>Select a category.</div>
+                                <div class="invalid-feedback" id="category_error" hidden>Select a category.</div>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="type_search">Product Type <span class="text-danger">*</span></label>
@@ -124,7 +124,7 @@
                                   <input type="text" id="type_search" name="type_search" class="form-control" value="{{ type_label or f.type_search or '' }}" placeholder="Search product type" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="type_results">
                                   <div id="type_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
-                                <div class="invalid-feedback d-block" id="type_error" hidden>Select a product type.</div>
+                                <div class="invalid-feedback" id="type_error" hidden>Select a product type.</div>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="unit_search">Unit <span class="text-danger">*</span></label>
@@ -133,7 +133,7 @@
                                   <input type="text" id="unit_search" name="unit_search" class="form-control" value="{{ f.unit_search or f.unit or '' }}" placeholder="Search unit" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="unit_results">
                                   <div id="unit_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
-                                <div class="invalid-feedback d-block" id="unit_error" hidden>Select a unit.</div>
+                                <div class="invalid-feedback" id="unit_error" hidden>Select a unit.</div>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="product_status">Status <span class="text-danger">*</span></label>
