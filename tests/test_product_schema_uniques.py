@@ -73,8 +73,18 @@ def test_duplicate_nonempty_barcodes_block_unique_index():
         )
         conn.commit()
         assert _duplicate_groups(cur, TABLE, ("tenant_id", "barcode")) == 1
-        assert _ensure_unique_if_clean(cur, TABLE, INDEX, ("tenant_id", "barcode")) is False
+        seen = []
+
+        def on_duplicates(table, index_name, columns, groups):
+            seen.append((table, index_name, columns, groups))
+
+        assert _ensure_unique_if_clean(
+            cur, TABLE, INDEX, ("tenant_id", "barcode"), on_duplicates=on_duplicates
+        ) is False
         assert not _index_exists(cur, TABLE, INDEX)
+        assert seen
+        assert seen[0][1] == INDEX
+        assert seen[0][3][0]["n"] == 2
     finally:
         cur.close()
         conn.close()

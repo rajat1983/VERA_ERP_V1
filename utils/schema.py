@@ -1,4 +1,14 @@
+import logging
+
 from db import get_db_connection
+
+_log = logging.getLogger("vera.schema")
+
+VENDOR_CONTACT_UNIQUES = (
+    ("phone", "uq_vendors_tenant_phone"),
+    ("email", "uq_vendors_tenant_email"),
+    ("gst_number", "uq_vendors_tenant_gst"),
+)
 
 
 def _has_column(cur, table, column):
@@ -827,21 +837,15 @@ def _ensure_tenants(cur):
             cur.execute("UPDATE vendors SET gst_number=NULL WHERE gst_number=''")
         if _has_column(cur, "vendors", "phone"):
             cur.execute("UPDATE vendors SET phone=NULL WHERE phone=''")
-        for column, index_name in (
-            ("phone", "uq_vendors_tenant_phone"),
-            ("email", "uq_vendors_tenant_email"),
-            ("gst_number", "uq_vendors_tenant_gst"),
-        ):
-            if _has_column(cur, "vendors", column):
-                _ensure_unique_if_clean(cur, "vendors", index_name, ("tenant_id", column))
+        ensure_vendor_contact_uniques(cur)
 
     _ensure_safe_tenant_uniques(cur)
     _ensure_product_lookups(cur)
     _ensure_billing(cur)
 
 
-def _duplicate_groups(cur, table, columns):
-    """Count duplicate groups that would violate a UNIQUE index.
+def _duplicate_group_rows(cur, table, columns):
+    """Return duplicate groups that would violate a UNIQUE index.
 
     MariaDB UNIQUE indexes allow multiple NULLs, but GROUP BY treats NULLs as
     equal. Rows with a NULL in any indexed column are excluded so empty
@@ -852,19 +856,21 @@ def _duplicate_groups(cur, table, columns):
     not_null = " AND ".join(f"`{c}` IS NOT NULL" for c in columns)
     cur.execute(
         f"""
-        SELECT COUNT(*) AS c FROM (
-            SELECT {cols}, COUNT(*) AS n
-            FROM `{table}`
-            WHERE {not_null}
-            GROUP BY {cols}
-            HAVING n > 1
-        ) d
+        SELECT {cols}, COUNT(*) AS n
+        FROM `{table}`
+        WHERE {not_null}
+        GROUP BY {cols}
+        HAVING n > 1
         """
     )
-    return int(cur.fetchone()["c"] or 0)
+    return list(cur.fetchall() or [])
 
 
-def _ensure_unique_if_clean(cur, table, index_name, columns):
+def _duplicate_groups(cur, table, columns):
+    return len(_duplicate_group_rows(cur, table, columns))
+
+
+def _ensure_unique_if_clean(cur, table, index_name, columns, on_duplicates=None):
     if _index_exists(cur, table, index_name):
         return True
     if not _has_table(cur, table):
@@ -872,10 +878,100 @@ def _ensure_unique_if_clean(cur, table, index_name, columns):
     for col in columns:
         if not _has_column(cur, table, col):
             return False
-    if _duplicate_groups(cur, table, columns):
+    groups = _duplicate_group_rows(cur, table, columns)
+    if groups:
+        if on_duplicates:
+            on_duplicates(table, index_name, columns, groups)
         return False
     _ensure_unique(cur, table, index_name, columns)
     return True
+
+
+def vendor_contact_unique_status(cur):
+    """Report whether each tenant-scoped vendor contact unique index is present."""
+    report = []
+    if not _has_table(cur, "vendors"):
+        return report
+    for column, index_name in VENDOR_CONTACT_UNIQUES:
+        present = _has_column(cur, "vendors", column) and _index_exists(cur, "vendors", index_name)
+        dups = []
+        if _has_column(cur, "vendors", column):
+            dups = _duplicate_group_rows(cur, "vendors", ("tenant_id", column))
+        if present:
+            status = "present"
+        elif dups:
+            status = "blocked_by_duplicates"
+        else:
+            status = "missing"
+        report.append(
+            {
+                "column": column,
+                "index_name": index_name,
+                "index_present": bool(present),
+                "status": status,
+                "duplicates": dups,
+            }
+        )
+    return report
+
+
+def vendor_contact_uniques_ready(cur):
+    rows = vendor_contact_unique_status(cur)
+    return bool(rows) and all(row["index_present"] for row in rows)
+
+
+def ensure_vendor_contact_uniques(cur):
+    """Create tenant-scoped vendor unique indexes when data is clean.
+
+    Duplicate rows are never deleted or merged. Missing indexes are reported
+    so callers do not assume uniqueness protection is in place.
+    """
+    def _log_duplicates(table, index_name, columns, groups):
+        for group in groups:
+            field = columns[-1]
+            _log.warning(
+                "Skipping unique index %s on %s: tenant_id=%s field=%s value=%s count=%s. "
+                "Resolve duplicates manually, then re-run schema ensure.",
+                index_name,
+                table,
+                group.get("tenant_id"),
+                field,
+                group.get(field),
+                group.get("n"),
+            )
+
+    report = []
+    if not _has_table(cur, "vendors"):
+        return report
+    for column, index_name in VENDOR_CONTACT_UNIQUES:
+        if not _has_column(cur, "vendors", column):
+            continue
+        created = _ensure_unique_if_clean(
+            cur,
+            "vendors",
+            index_name,
+            ("tenant_id", column),
+            on_duplicates=_log_duplicates,
+        )
+        dups = _duplicate_group_rows(cur, "vendors", ("tenant_id", column))
+        present = _index_exists(cur, "vendors", index_name)
+        if present:
+            status = "present"
+        elif dups:
+            status = "blocked_by_duplicates"
+        else:
+            status = "missing"
+        report.append(
+            {
+                "column": column,
+                "index_name": index_name,
+                "index_present": bool(present),
+                "created": bool(created and present),
+                "status": status,
+                "duplicates": dups,
+            }
+        )
+    return report
 
 
 def _drop_single_column_uniques(cur, table, column, keep):

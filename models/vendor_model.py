@@ -1,6 +1,7 @@
 from pymysql.err import IntegrityError
 
 from db import get_db_connection
+from utils.schema import vendor_contact_uniques_ready
 from utils.tenant import tid
 
 SEARCH_LIMIT = 15
@@ -236,6 +237,46 @@ def _duplicate_error(exc):
     return "This vendor already exists."
 
 
+def _duplicate_on_cursor(cur, tenant_id, email, phone, gst_number, exclude_id=None):
+    def exists(column, value, case_insensitive=False):
+        if not value:
+            return False
+        if case_insensitive:
+            sql = "SELECT id FROM vendors WHERE tenant_id=%s AND LOWER(`" + column + "`)=LOWER(%s)"
+        else:
+            sql = "SELECT id FROM vendors WHERE tenant_id=%s AND `" + column + "`=%s"
+        params = [tenant_id, value]
+        if exclude_id:
+            sql += " AND id<>%s"
+            params.append(exclude_id)
+        sql += " LIMIT 1"
+        cur.execute(sql, params)
+        return cur.fetchone() is not None
+
+    if exists("phone", phone):
+        return "Mobile Number already exists."
+    if exists("email", email, case_insensitive=True):
+        return "Email already exists."
+    if exists("gst_number", gst_number):
+        return "GST Number already exists."
+    return None
+
+
+def _acquire_vendor_write_lock(cur, tenant_id):
+    if vendor_contact_uniques_ready(cur):
+        return False
+    lock_name = "vera_vendor_uq_%s" % tenant_id
+    cur.execute("SELECT GET_LOCK(%s, 15) AS locked", (lock_name,))
+    row = cur.fetchone()
+    if not row or not row.get("locked"):
+        raise ValueError("Could not save vendor. Please retry.")
+    return True
+
+
+def _release_vendor_write_lock(cur, tenant_id):
+    cur.execute("SELECT RELEASE_LOCK(%s) AS released", ("vera_vendor_uq_%s" % tenant_id,))
+
+
 def add_vendor(
     vendor_code,
     name,
@@ -256,8 +297,13 @@ def add_vendor(
     gst_number = _blank_to_none(gst_number)
     phone = _blank_to_none(phone)
     last_error = None
+    locked = False
 
     try:
+        locked = _acquire_vendor_write_lock(cur, tenant_id)
+        dup = _duplicate_on_cursor(cur, tenant_id, email, phone, gst_number)
+        if dup:
+            raise ValueError(dup)
         for _attempt in range(8):
             code = _blank_to_none(vendor_code) or _next_vendor_code(cur, tenant_id)
             try:
@@ -315,6 +361,11 @@ def add_vendor(
                 raise ValueError(dup) from exc
         raise ValueError(_duplicate_error(last_error) if last_error else "Could not create vendor.")
     finally:
+        if locked:
+            try:
+                _release_vendor_write_lock(cur, tenant_id)
+            except Exception:
+                pass
         cur.close()
         conn.close()
 
@@ -335,14 +386,22 @@ def update_vendor(
     conn = get_db_connection()
     cur = conn.cursor()
     tenant_id = tid()
+    email = _blank_to_none(email)
+    phone = _blank_to_none(phone)
+    gst_number = _blank_to_none(gst_number)
+    locked = False
 
     try:
+        locked = _acquire_vendor_write_lock(cur, tenant_id)
         cur.execute(
             "SELECT id FROM vendors WHERE id=%s AND tenant_id=%s FOR UPDATE",
             (id, tenant_id),
         )
         if not cur.fetchone():
             raise ValueError("Vendor not found.")
+        dup = _duplicate_on_cursor(cur, tenant_id, email, phone, gst_number, exclude_id=id)
+        if dup:
+            raise ValueError(dup)
         cur.execute("""
 
             UPDATE vendors
@@ -384,6 +443,11 @@ def update_vendor(
         conn.rollback()
         raise
     finally:
+        if locked:
+            try:
+                _release_vendor_write_lock(cur, tenant_id)
+            except Exception:
+                pass
         cur.close()
         conn.close()
 

@@ -18,7 +18,8 @@
 - Shared `utils/vendor_validate.py`: required name, 10-digit phone, email format, GSTIN pattern, 6-digit PIN, status `active`/`inactive` only.
 - Add, edit and `/api/vendors/add` use the same validator, tenant-scoped duplicate checks, and IntegrityError mapping. Empty email/GST stored as `NULL`.
 - Edit GET/POST values flow through `form`; email uses `request.form.get('email', vendor.email or '')`. Failed validation re-renders submitted fields; the stored row is not overwritten.
-- Vendor codes generated at insert with retry on duplicate `vendor_code`. Unique indexes (if data is clean): `uq_vendors_tenant_phone`, `uq_vendors_tenant_email`, `uq_vendors_tenant_gst`.
+- Vendor codes generated at insert with retry on duplicate `vendor_code`. Unique indexes are created only when data is clean: `uq_vendors_tenant_phone`, `uq_vendors_tenant_email`, `uq_vendors_tenant_gst`. Duplicate groups are logged with tenant, field, value and count; records are never auto-merged. If an index is missing, vendor writes take a tenant `GET_LOCK` and re-check duplicates in that session so uniqueness does not depend on a racy check-then-insert.
+- `create_purchase()` / `update_purchase()` call `assert_purchase_vendor()`: new purchases and vendor changes require an active vendor; editing may keep the same inactive vendor. Phone input allows ` +()-.'` separators only; letters are rejected.
 - Delete selects `FOR UPDATE` and re-checks purchases/products in the same transaction.
 - List: `parse_page`, clamp to `total_pages`, preserve `q`, compact page window. AJAX list search debounces to `/vendors?q=`. `/vendor-search` limited to 50. Purchase search is active-only, max 15. Historical purchase edit still shows the saved vendor on the form.
 - `_require_vendor_write` on add POST, edit POST, delete, and quick-add. `can('delete', 'vendor')` on the list. Staff can view; they cannot write.
@@ -30,8 +31,10 @@
 | --- | --- |
 | `utils/vendor_validate.py` | New shared validators |
 | `controllers/vendor_controller.py` | Validation, form values, pagination, RBAC |
-| `models/vendor_model.py` | Codes, uniqueness, active search, transactional delete |
-| `utils/schema.py` | NULL empty unique columns; tenant unique indexes if clean |
+| `models/vendor_model.py` | Codes, uniqueness, GET_LOCK when indexes missing, transactional delete |
+| `models/purchase_model.py` | Active-vendor rule on create/update |
+| `utils/ownership.py` | `assert_purchase_vendor()` |
+| `utils/schema.py` | Vendor unique diagnostics; skip index if duplicates |
 | `templates/vendor/add.html` | Form dict, status `active`/`inactive` |
 | `templates/vendor/edit.html` | Email and all fields from `form` |
 | `templates/vendor/list.html` | Search `q`, pagination links, delete permission |
@@ -42,14 +45,29 @@
 
 Purchase templates and `static/js/purchase-lookup.js` were not changed.
 
+## P1 follow-up (inactive vendors, uniqueness, phone)
+
+- Purchases: `assert_purchase_vendor()` in `utils/ownership.py` is used by `create_purchase()` and `update_purchase()`. New bills and vendor changes require `status=active`. The existing inactive vendor on a historical bill may be kept only when `vendor_id` is unchanged.
+- Uniqueness: `ensure_vendor_contact_uniques()` reports `present`, `blocked_by_duplicates`, or `missing`. Duplicate diagnostics include `tenant_id`, field, value and count. Nothing is deleted or merged automatically.
+- When a contact unique index is absent, `add_vendor` / `update_vendor` take `GET_LOCK('vera_vendor_uq_<tenant_id>')` and re-check duplicates on that connection before write.
+- Phone: digits plus ` +()-.` only.
+
+### Unique-index remediation
+
+1. Inspect `ensure_vendor_contact_uniques()` / application logs for `Skipping unique index ... tenant_id=... field=... value=... count=...`.
+2. For that tenant, locate the vendor rows sharing the phone, email or GSTIN. Decide which record to keep; update or clear the others (do not bulk-delete).
+3. Re-run schema ensure. When each duplicate group is gone, `uq_vendors_tenant_phone`, `uq_vendors_tenant_email` and `uq_vendors_tenant_gst` are created.
+4. Confirm `vendor_contact_unique_status()` shows `index_present=True` and `status=present` for all three. Until then, uniqueness is serialized by `GET_LOCK`, not by a database unique constraint.
+
 ## Test results (executed)
 
-Targeted:
+Targeted (P1):
 
 ```
 DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest \
-  tests/test_vendors.py tests/test_purchase_quick_add.py -q
-12 passed in 2.02s
+  tests/test_vendors.py tests/test_purchase_quick_add.py \
+  tests/test_product_schema_uniques.py -q
+17 passed in 3.91s
 ```
 
 Relevant suite (vendors, purchase quick-add, product catalogue/uniques/masters, totals):
@@ -59,9 +77,7 @@ DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest \
   tests/test_vendors.py tests/test_purchase_quick_add.py \
   tests/test_products_catalogue.py tests/test_product_schema_uniques.py \
   tests/test_product_masters.py tests/test_totals.py -q
-50 passed in 5.80s
+52 passed in 6.52s
 ```
 
-`tests/test_phase1_security.py` was also run in a broader pass: **8 failed**, all `ModuleNotFoundError: requests` from `genai/services/ai_service.py` (pre-existing venv gap; not vendor regressions).
-
-Coverage in `tests/test_vendors.py`: CRUD, validation, duplicates, form preservation, pagination clamp + search `q`, XSS-safe JS (no `innerHTML`), permissions, inactive purchase search, deletion with purchase dependency, concurrent phone uniqueness, tenant 404.
+Coverage added: formatted vs alphabetic phones; purchase create/update inactive-vendor rules; unique index present vs blocked-by-duplicates diagnostics and post-remediation index creation.

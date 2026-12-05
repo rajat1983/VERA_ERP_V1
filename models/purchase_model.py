@@ -1,5 +1,5 @@
 from db import get_db_connection
-from utils.ownership import bump_stock, record_movement, require_product, require_vendor
+from utils.ownership import assert_purchase_vendor, bump_stock, record_movement, require_product
 from utils.tenant import tid
 from utils.totals import calculate_document_totals
 
@@ -105,7 +105,7 @@ def create_purchase(
 
     try:
 
-        require_vendor(cur, vendor_id)
+        assert_purchase_vendor(cur, vendor_id)
         for item in items:
             _prepare_purchase_item(cur, item)
 
@@ -388,7 +388,7 @@ def update_purchase(
     try:
 
         cur.execute(
-            "SELECT status FROM purchases WHERE id=%s AND tenant_id=%s FOR UPDATE",
+            "SELECT status, vendor_id FROM purchases WHERE id=%s AND tenant_id=%s FOR UPDATE",
             (purchase_id, tid()),
         )
         existing = cur.fetchone()
@@ -397,7 +397,7 @@ def update_purchase(
         if str(existing["status"]).lower() == "cancelled":
             raise ValueError("Cancelled purchase cannot be edited.")
 
-        require_vendor(cur, vendor_id)
+        assert_purchase_vendor(cur, vendor_id, existing.get("vendor_id"))
 
         cur.execute("""
             SELECT

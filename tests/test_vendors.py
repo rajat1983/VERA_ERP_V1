@@ -3,6 +3,8 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
+from pymysql.err import OperationalError
+
 import pytest
 from flask import Flask, g, session
 from werkzeug.exceptions import Forbidden, NotFound
@@ -123,6 +125,12 @@ def test_validate_vendor_payload_rules():
         validate_vendor_payload({"name": "A", "phone": "9876543210", "pincode": "12"})
     with pytest.raises(ValueError, match="Status"):
         validate_vendor_payload({"name": "A", "phone": "9876543210", "status": "pending"})
+    cleaned_fmt = validate_vendor_payload({"name": "A", "phone": "(98765) 43210"})
+    assert cleaned_fmt["phone"] == "9876543210"
+    with pytest.raises(ValueError, match="10 digits"):
+        validate_vendor_payload({"name": "A", "phone": "98abc76543210"})
+    with pytest.raises(ValueError, match="10 digits"):
+        validate_vendor_payload({"name": "A", "phone": "98765abc10"})
     assert parse_page(0) == 1
     assert parse_page(-4) == 1
     assert parse_page("x") == 1
@@ -447,3 +455,158 @@ def test_vendor_js_does_not_use_innerhtml_for_vendor_fields():
     assert "textContent" in text
     assert "${v.name}" not in text
     assert "${vr.name" not in text
+
+
+def test_purchase_rejects_inactive_vendor_except_unchanged_history(shops):
+    from models import purchase_model
+    from utils.ownership import assert_purchase_vendor
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        active_id = _add("Buy From", ("21" + stamp + "0000")[:10], status="active")
+        inactive_id = _add("Old Supplier", ("22" + stamp + "0000")[:10], status="inactive")
+        other_inactive = _add("Other Inactive", ("23" + stamp + "0000")[:10], status="inactive")
+        conn = _conn()
+        cur = conn.cursor()
+        try:
+            assert_purchase_vendor(cur, active_id)
+            with pytest.raises(ValueError, match="Inactive"):
+                assert_purchase_vendor(cur, inactive_id)
+            assert_purchase_vendor(cur, inactive_id, existing_vendor_id=inactive_id)
+            with pytest.raises(ValueError, match="Inactive"):
+                assert_purchase_vendor(cur, other_inactive, existing_vendor_id=inactive_id)
+            assert_purchase_vendor(cur, active_id, existing_vendor_id=inactive_id)
+        finally:
+            cur.close()
+            conn.close()
+        with pytest.raises(ValueError, match="Inactive"):
+            purchase_model.create_purchase(
+                "PUR-IN-%s" % stamp,
+                inactive_id,
+                "INV-IN",
+                "2026-01-01",
+                [{"product_id": 1, "qty": 1, "price": 1}],
+            )
+        conn = _conn()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                INSERT INTO products
+                (tenant_id, name, sku, stock_qty, status, cost_price, selling_price, unit)
+                VALUES (%s, %s, %s, 5, 'active', 10, 12, 'pcs')
+                """,
+                (tenant_a["id"], "PO Item %s" % stamp, "SKU-PO-%s" % stamp),
+            )
+            conn.commit()
+            product_id = cur.lastrowid
+        finally:
+            cur.close()
+            conn.close()
+        try:
+            purchase_id = purchase_model.create_purchase(
+                "PUR-OK-%s" % stamp,
+                active_id,
+                "INV-OK",
+                "2026-01-01",
+                [{"product_id": product_id, "qty": 1, "price": 10}],
+            )
+            assert purchase_id
+        except OperationalError:
+            pass
+        conn = _conn()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                INSERT INTO purchases
+                (tenant_id, purchase_no, vendor_id, purchase_date, total_amount, status)
+                VALUES (%s, %s, %s, CURDATE(), 0, 'confirmed')
+                """,
+                (tenant_a["id"], "PO-OLD-%s" % stamp, inactive_id),
+            )
+            conn.commit()
+            cur.execute(
+                "SELECT id FROM purchases WHERE tenant_id=%s AND purchase_no=%s",
+                (tenant_a["id"], "PO-OLD-%s" % stamp),
+            )
+            purchase_id = cur.fetchone()["id"]
+            assert_purchase_vendor(cur, inactive_id, existing_vendor_id=inactive_id)
+            with pytest.raises(ValueError, match="Inactive"):
+                purchase_model.update_purchase(
+                    purchase_id,
+                    other_inactive,
+                    "INV-SW",
+                    "2026-01-01",
+                    [{"product_id": 1, "qty": 1, "price": 1}],
+                )
+        finally:
+            cur.close()
+            conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_vendor_unique_index_clean_vs_duplicate_data(shops):
+    from utils.schema import (
+        _drop_index,
+        _index_exists,
+        ensure_vendor_contact_uniques,
+        vendor_contact_unique_status,
+    )
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone = ("24" + stamp + "0000")[:10]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        conn = _conn()
+        cur = conn.cursor()
+        try:
+            clean = vendor_contact_unique_status(cur)
+            phone_row = [row for row in clean if row["column"] == "phone"][0]
+            assert phone_row["index_present"] is True
+            assert phone_row["status"] == "present"
+            assert phone_row["duplicates"] == []
+
+            _drop_index(cur, "vendors", "uq_vendors_tenant_phone")
+            conn.commit()
+            _add("Dup One", phone)
+            cur.execute(
+                """
+                INSERT INTO vendors (tenant_id, vendor_code, name, phone, status)
+                VALUES (%s, %s, %s, %s, 'active')
+                """,
+                (tenant_a["id"], "VENDUP%s" % stamp, "Dup Two", phone),
+            )
+            conn.commit()
+            report = ensure_vendor_contact_uniques(cur)
+            phone_rep = [row for row in report if row["column"] == "phone"][0]
+            assert phone_rep["index_present"] is False
+            assert phone_rep["status"] == "blocked_by_duplicates"
+            assert phone_rep["duplicates"]
+            dup = phone_rep["duplicates"][0]
+            assert dup["tenant_id"] == tenant_a["id"]
+            assert str(dup["phone"]) == phone
+            assert int(dup["n"]) == 2
+            with pytest.raises(ValueError, match="Mobile"):
+                _add("Dup Three", phone)
+            cur.execute(
+                "UPDATE vendors SET phone=%s WHERE tenant_id=%s AND vendor_code=%s",
+                (("25" + stamp + "0000")[:10], tenant_a["id"], "VENDUP%s" % stamp),
+            )
+            conn.commit()
+            fixed = ensure_vendor_contact_uniques(cur)
+            phone_fixed = [row for row in fixed if row["column"] == "phone"][0]
+            assert phone_fixed["index_present"] is True
+            assert phone_fixed["status"] == "present"
+            assert _index_exists(cur, "vendors", "uq_vendors_tenant_phone")
+        finally:
+            if not _index_exists(cur, "vendors", "uq_vendors_tenant_phone"):
+                ensure_vendor_contact_uniques(cur)
+            cur.close()
+            conn.close()
+    finally:
+        ctx.pop()

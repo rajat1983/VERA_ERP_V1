@@ -5,6 +5,7 @@ import re
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 PHONE_RE = re.compile(r"^\d{10}$")
+PHONE_SEPARATORS = set(" +()-.")
 PIN_RE = re.compile(r"^\d{6}$")
 ALLOWED_STATUS = ("active", "inactive")
 
@@ -16,7 +17,18 @@ def _text(value):
 
 
 def normalize_phone(value):
-    return "".join(ch for ch in _text(value) if ch.isdigit())
+    text = _text(value)
+    if not text:
+        return ""
+    digits = []
+    for ch in text:
+        if ch.isdigit():
+            digits.append(ch)
+        elif ch in PHONE_SEPARATORS:
+            continue
+        else:
+            raise ValueError("Mobile Number must contain exactly 10 digits.")
+    return "".join(digits)
 
 
 def normalize_status(value, default="active"):
