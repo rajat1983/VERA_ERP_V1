@@ -122,3 +122,26 @@ New coverage: NULL purchased backfill; backfill does not overwrite 9 seats; enti
 - Razorpay can still create a gateway order if `record_order` fails afterwards; checkout then returns 400 so the shop cannot pay an unquoted order.
 - `GET_LOCK` timeout (10s) returns a retry error rather than inserting a second payment.
 - Historical `platform_payments.subscription_applied` defaults to 1 so old rows are not re-activated on webhook replay.
+- Duplicate/recovery used to skip identity checks: a captured `gateway_payment_id` could be replayed for another shop, order, or amount, including via `IntegrityError` recovery. Activation events used `notes LIKE '%' + payment_id[-80:]`, so overlapping suffixes (e.g. `pay_sfx_1` vs `pay_sfx_11`) could share an event.
+
+## Payment identity follow-up (6 Dec 2026)
+
+1. **Bind duplicates to the original capture.** Before returning a duplicate result or recovering activation, `fulfill()` compares the stored payment to the incoming tenant, `gateway_order_id`, `amount_paise`, and the linked invoice’s tenant/plan/total vs the stored quote. Mismatches raise `ValueError` and never call `apply_paid`. The same helper runs on the early existing-row path, invoice-allocation recovery, and the outer `IntegrityError` path.
+2. **Exact activation-event match.** `subscription_events.payment_ref VARCHAR(80)` plus index `(tenant_id, payment_ref)`. New activate/extend rows from paid fulfill store the payment id. Lookup is `payment_ref = payment_id` or, for historical rows, `payment_ref IS NULL AND notes IN (...)` exact equality. Suffix overlap no longer matches.
+
+Purchased-term backfill, Razorpay HMAC, exact order amount, duration/renewal/entitlements, historical invoice/payment amounts, tenant isolation, and CSRF are unchanged.
+
+## Payment identity test results (executed)
+
+```bash
+DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db DB_USER=db DB_PASSWORD=db \
+SECRET_KEY=ddev-local-only-not-for-production \
+./venv/bin/python -m pytest tests/test_platform_plans.py tests/test_razorpay.py \
+  tests/test_entitlements.py tests/test_tenant_isolation.py::test_payment_fulfill_idempotent \
+  tests/test_tenant_isolation.py::test_subscription_gate tests/test_platform_overview.py \
+  tests/test_platform_shop_create.py -q --tb=short
+```
+
+**Result:** `46 passed in 16.10s`
+
+New coverage: payment id reused with another tenant; reused with another order; stored amount mismatch; unapplied recovery cannot activate another tenant; `IntegrityError` recovery validates identity; overlapping payment-id suffixes do not share an activation event; legitimate duplicate webhook still activates once. Concurrent fulfill and apply_paid recovery tests still passed.

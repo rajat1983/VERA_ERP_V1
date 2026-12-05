@@ -309,7 +309,30 @@ def list_events(tenant_id, limit=20):
         conn.close()
 
 
-def _add_event(cur, tenant_id, subscription_id, event_type, notes=""):
+def _has_event_payment_ref(cur):
+    cur.execute(
+        """
+        SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME='subscription_events'
+          AND COLUMN_NAME='payment_ref'
+        """
+    )
+    return cur.fetchone()["c"] > 0
+
+
+def _add_event(cur, tenant_id, subscription_id, event_type, notes="", payment_ref=None):
+    ref = (payment_ref or "")[:80] or None
+    if _has_event_payment_ref(cur):
+        cur.execute(
+            """
+            INSERT INTO subscription_events
+            (tenant_id, subscription_id, event_type, notes, payment_ref)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (tenant_id, subscription_id, event_type, (notes or "")[:255], ref),
+        )
+        return
     cur.execute(
         """
         INSERT INTO subscription_events (tenant_id, subscription_id, event_type, notes)
@@ -365,7 +388,7 @@ def ensure_pending(tenant_id, plan_id):
         conn.close()
 
 
-def activate(tenant_id, plan_id=None, note="Activated", quote=None):
+def activate(tenant_id, plan_id=None, note="Activated", quote=None, payment_ref=None):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -400,7 +423,7 @@ def activate(tenant_id, plan_id=None, note="Activated", quote=None):
             )
             sub_id = cur.lastrowid
         _write_purchased_terms(cur, sub_id, terms)
-        _add_event(cur, tenant_id, sub_id, "activate", note)
+        _add_event(cur, tenant_id, sub_id, "activate", note, payment_ref=payment_ref)
         conn.commit()
         return get_for_tenant(tenant_id)
     except ValueError:
@@ -411,14 +434,14 @@ def activate(tenant_id, plan_id=None, note="Activated", quote=None):
         conn.close()
 
 
-def apply_paid(tenant_id, plan_id, note="Payment", quote=None):
+def apply_paid(tenant_id, plan_id, note="Payment", quote=None, payment_ref=None):
     current = access(tenant_id)
     if current.get("allowed") and current.get("status") in ("active", "grace"):
-        return extend(tenant_id, note=note, plan_id=plan_id, quote=quote)
-    return activate(tenant_id, plan_id, note=note, quote=quote)
+        return extend(tenant_id, note=note, plan_id=plan_id, quote=quote, payment_ref=payment_ref)
+    return activate(tenant_id, plan_id, note=note, quote=quote, payment_ref=payment_ref)
 
 
-def extend(tenant_id, note="Extended", plan_id=None, quote=None):
+def extend(tenant_id, note="Extended", plan_id=None, quote=None, payment_ref=None):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -459,7 +482,7 @@ def extend(tenant_id, note="Extended", plan_id=None, quote=None):
             (plan_id, ends, today, sub["id"]),
         )
         _write_purchased_terms(cur, sub["id"], terms)
-        _add_event(cur, tenant_id, sub["id"], "extend", note)
+        _add_event(cur, tenant_id, sub["id"], "extend", note, payment_ref=payment_ref)
         conn.commit()
         return get_for_tenant(tenant_id)
     except ValueError:

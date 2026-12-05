@@ -1562,6 +1562,17 @@ def _ensure_billing(cur):
             )
             """
         )
+    if _has_table(cur, "subscription_events"):
+        _add_column(
+            cur,
+            "subscription_events",
+            "payment_ref",
+            "payment_ref VARCHAR(80) DEFAULT NULL",
+        )
+        if not _index_exists(cur, "subscription_events", "idx_sub_events_payment_ref"):
+            cur.execute(
+                "CREATE INDEX idx_sub_events_payment_ref ON subscription_events (tenant_id, payment_ref)"
+            )
     if not _has_table(cur, "platform_settings"):
         cur.execute(
             """

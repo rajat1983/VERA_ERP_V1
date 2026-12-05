@@ -617,6 +617,213 @@ def test_cross_tenant_order_rejected(env):
         conn.close()
 
 
+def _activation_event_count(tenant_id, payment_id=None):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        if payment_id:
+            cur.execute(
+                """
+                SELECT COUNT(*) AS c FROM subscription_events
+                WHERE tenant_id=%s AND event_type IN ('activate', 'extend')
+                  AND (payment_ref=%s OR notes=%s)
+                """,
+                (tenant_id, payment_id, "test %s" % payment_id),
+            )
+        else:
+            cur.execute(
+                """
+                SELECT COUNT(*) AS c FROM subscription_events
+                WHERE tenant_id=%s AND event_type IN ('activate', 'extend')
+                """,
+                (tenant_id,),
+            )
+        return int(cur.fetchone()["c"])
+    finally:
+        cur.close()
+        conn.close()
+
+
+def test_existing_payment_id_reused_with_another_tenant(env):
+    plan = env["plan"]
+    tenant_a = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    tenant_b = tenant_model.create_tenant("Plan Shop B", shop_code=SHOP_CODE_B)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_id_a", tenant_a["id"], plan, ex, gst, total)
+    platform_billing_model.record_order("order_plan_test_id_b", tenant_b["id"], plan, ex, gst, total)
+    platform_billing_model.fulfill(
+        tenant_a["id"], plan, "pay_plan_test_reuse", "order_plan_test_id_a", total, source="test"
+    )
+    with pytest.raises(ValueError, match="does not belong"):
+        platform_billing_model.fulfill(
+            tenant_b["id"], plan, "pay_plan_test_reuse", "order_plan_test_id_b", total, source="test"
+        )
+    access_b = subscription_model.access(tenant_b["id"])
+    assert access_b.get("status") != "active"
+    assert _activation_event_count(tenant_b["id"]) == 0
+    assert _activation_event_count(tenant_a["id"], "pay_plan_test_reuse") == 1
+
+
+def test_existing_payment_id_reused_with_another_order(env):
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_o1", tenant["id"], plan, ex, gst, total)
+    platform_billing_model.record_order("order_plan_test_o2", tenant["id"], plan, ex, gst, total)
+    platform_billing_model.fulfill(
+        tenant["id"], plan, "pay_plan_test_ord", "order_plan_test_o1", total, source="test"
+    )
+    with pytest.raises(ValueError, match="does not match this order"):
+        platform_billing_model.fulfill(
+            tenant["id"], plan, "pay_plan_test_ord", "order_plan_test_o2", total, source="test"
+        )
+    assert _activation_event_count(tenant["id"]) == 1
+
+
+def test_existing_payment_id_wrong_amount_rejected(env):
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_amt2", tenant["id"], plan, ex, gst, total)
+    platform_billing_model.fulfill(
+        tenant["id"], plan, "pay_plan_test_amt2", "order_plan_test_amt2", total, source="test"
+    )
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "UPDATE platform_payments SET amount_paise=%s WHERE gateway_payment_id=%s",
+            (total + 1, "pay_plan_test_amt2"),
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    with pytest.raises(ValueError, match="original capture"):
+        platform_billing_model.fulfill(
+            tenant["id"], plan, "pay_plan_test_amt2", "order_plan_test_amt2", total, source="test"
+        )
+    assert _activation_event_count(tenant["id"]) == 1
+
+
+def test_duplicate_recovery_cannot_activate_another_tenant(env):
+    plan = env["plan"]
+    tenant_a = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    tenant_b = tenant_model.create_tenant("Plan Shop B", shop_code=SHOP_CODE_B)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_rec_a", tenant_a["id"], plan, ex, gst, total)
+    platform_billing_model.record_order("order_plan_test_rec_b", tenant_b["id"], plan, ex, gst, total)
+    platform_billing_model.fulfill(
+        tenant_a["id"], plan, "pay_plan_test_recx", "order_plan_test_rec_a", total, source="test"
+    )
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "UPDATE platform_payments SET subscription_applied=0 WHERE gateway_payment_id=%s",
+            ("pay_plan_test_recx",),
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    with pytest.raises(ValueError, match="does not belong"):
+        platform_billing_model.fulfill(
+            tenant_b["id"], plan, "pay_plan_test_recx", "order_plan_test_rec_b", total, source="test"
+        )
+    access_b = subscription_model.access(tenant_b["id"])
+    assert access_b.get("status") != "active"
+    access_a = subscription_model.access(tenant_a["id"])
+    assert access_a["status"] == "active"
+
+
+def test_integrity_error_recovery_validates_payment_identity(env, monkeypatch):
+    plan = env["plan"]
+    tenant_a = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    tenant_b = tenant_model.create_tenant("Plan Shop B", shop_code=SHOP_CODE_B)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_ie_a", tenant_a["id"], plan, ex, gst, total)
+    platform_billing_model.record_order("order_plan_test_ie_b", tenant_b["id"], plan, ex, gst, total)
+    platform_billing_model.fulfill(
+        tenant_a["id"], plan, "pay_plan_test_ie", "order_plan_test_ie_a", total, source="test"
+    )
+    real_load = platform_billing_model._load_payment
+    calls = {"n": 0}
+
+    def fake_load(cur, payment_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None
+        return real_load(cur, payment_id)
+
+    monkeypatch.setattr(platform_billing_model, "_load_payment", fake_load)
+    with pytest.raises(ValueError, match="does not belong"):
+        platform_billing_model.fulfill(
+            tenant_b["id"], plan, "pay_plan_test_ie", "order_plan_test_ie_b", total, source="test"
+        )
+    access_b = subscription_model.access(tenant_b["id"])
+    assert access_b.get("status") != "active"
+    assert _activation_event_count(tenant_b["id"]) == 0
+
+
+def test_overlapping_payment_id_suffixes_do_not_match_activation_event(env):
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    subscription_model.apply_paid(
+        tenant["id"],
+        plan["id"],
+        note="test pay_overlap_11",
+        payment_ref="pay_overlap_11",
+    )
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        assert platform_billing_model._activation_event_exists(
+            cur, tenant["id"], "pay_overlap_11", source="test"
+        )
+        assert not platform_billing_model._activation_event_exists(
+            cur, tenant["id"], "pay_overlap_1", source="test"
+        )
+        cur.execute(
+            """
+            INSERT INTO subscription_events
+            (tenant_id, subscription_id, event_type, notes, payment_ref)
+            SELECT tenant_id, subscription_id, 'extend', %s, NULL
+            FROM subscription_events WHERE tenant_id=%s AND payment_ref=%s LIMIT 1
+            """,
+            ("test pay_sfx_11", tenant["id"], "pay_overlap_11"),
+        )
+        conn.commit()
+        assert platform_billing_model._activation_event_exists(
+            cur, tenant["id"], "pay_sfx_11", source="test"
+        )
+        assert not platform_billing_model._activation_event_exists(
+            cur, tenant["id"], "pay_sfx_1", source="test"
+        )
+    finally:
+        cur.close()
+        conn.close()
+
+
+def test_duplicate_webhook_retry_activates_once(env):
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_once", tenant["id"], plan, ex, gst, total)
+    first = platform_billing_model.fulfill(
+        tenant["id"], plan, "pay_plan_test_once", "order_plan_test_once", total, source="test"
+    )
+    second = platform_billing_model.fulfill(
+        tenant["id"], plan, "pay_plan_test_once", "order_plan_test_once", total, source="test"
+    )
+    assert first["duplicate"] is False
+    assert second["duplicate"] is True
+    assert second["recovered"] is False
+    assert _activation_event_count(tenant["id"]) == 1
+    access = subscription_model.access(tenant["id"])
+    assert access["status"] == "active"
+
+
 def test_tenant_access_and_csrf(env):
     plan = env["plan"]
     client = _client()

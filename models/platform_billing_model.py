@@ -147,7 +147,8 @@ def _load_payment(cur, payment_id):
         """
         SELECT p.id, p.invoice_id, p.tenant_id, p.gateway_order_id, p.amount_paise,
                IFNULL(p.subscription_applied, 1) AS subscription_applied,
-               i.invoice_no
+               i.invoice_no, i.tenant_id AS invoice_tenant_id,
+               i.plan_id AS invoice_plan_id, i.total_paise AS invoice_total_paise
         FROM platform_payments p
         LEFT JOIN platform_invoices i ON i.id = p.invoice_id
         WHERE p.gateway_payment_id=%s
@@ -156,6 +157,38 @@ def _load_payment(cur, payment_id):
         (payment_id,),
     )
     return cur.fetchone()
+
+
+def _assert_existing_payment_matches(existing, tenant_id, order_id, amount_paise, plan_id, quote):
+    """Reject reuse of a captured payment against a different shop, order, amount, or plan."""
+    if int(existing.get("tenant_id") or 0) != int(tenant_id):
+        raise ValueError("Payment does not belong to this shop.")
+    stored_order = existing.get("gateway_order_id") or ""
+    incoming_order = order_id or ""
+    if stored_order != incoming_order:
+        raise ValueError("Payment does not match this order.")
+    if int(existing.get("amount_paise") or 0) != int(amount_paise):
+        raise ValueError("Payment amount does not match the original capture.")
+    inv_tenant = existing.get("invoice_tenant_id")
+    if inv_tenant is not None and int(inv_tenant) != int(tenant_id):
+        raise ValueError("Invoice does not belong to this shop.")
+    expected_plan = int(quote["plan_id"]) if quote else int(plan_id)
+    inv_plan = existing.get("invoice_plan_id")
+    if inv_plan is not None and int(inv_plan) != expected_plan:
+        raise ValueError("Invoice does not match this plan.")
+    if quote:
+        if int(existing.get("tenant_id") or 0) != int(quote["tenant_id"]):
+            raise ValueError("Payment does not belong to this shop.")
+        quote_order = quote.get("gateway_order_id") or incoming_order
+        if stored_order and stored_order != quote_order:
+            raise ValueError("Payment does not match this order.")
+        if int(existing.get("amount_paise") or 0) != int(quote["total_paise"]):
+            raise ValueError("Payment amount does not match the original capture.")
+        if inv_plan is not None and int(inv_plan) != int(quote["plan_id"]):
+            raise ValueError("Invoice does not match this plan.")
+        inv_total = existing.get("invoice_total_paise")
+        if inv_total is not None and int(inv_total) != int(quote["total_paise"]):
+            raise ValueError("Invoice does not match this order.")
 
 
 def _mark_subscription_applied(cur, payment_row_id):
@@ -169,16 +202,89 @@ def _mark_subscription_applied(cur, payment_row_id):
     )
 
 
-def _activation_event_exists(cur, tenant_id, payment_id):
-    cur.execute(
-        """
-        SELECT id FROM subscription_events
-        WHERE tenant_id=%s AND notes LIKE %s
-        LIMIT 1
-        """,
-        (tenant_id, "%" + str(payment_id)[-80:]),
-    )
+def _activation_note_candidates(payment_id, source=""):
+    pid = str(payment_id)
+    notes = []
+    if source:
+        notes.append("%s %s" % (source, pid))
+    for prefix in ("razorpay", "test"):
+        notes.append("%s %s" % (prefix, pid))
+    notes.append(pid)
+    unique = []
+    for note in notes:
+        if note not in unique:
+            unique.append(note)
+    return unique
+
+
+def _activation_event_exists(cur, tenant_id, payment_id, source=""):
+    pid = str(payment_id)
+    notes = _activation_note_candidates(pid, source)
+    placeholders = ",".join(["%s"] * len(notes))
+    if subscription_model._has_event_payment_ref(cur):
+        cur.execute(
+            """
+            SELECT id FROM subscription_events
+            WHERE tenant_id=%s
+              AND (
+                payment_ref=%s
+                OR (payment_ref IS NULL AND notes IN ("""
+            + placeholders
+            + """))
+              )
+            LIMIT 1
+            """,
+            (tenant_id, pid) + tuple(notes),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id FROM subscription_events
+            WHERE tenant_id=%s AND notes IN ("""
+            + placeholders
+            + """)
+            LIMIT 1
+            """,
+            (tenant_id,) + tuple(notes),
+        )
     return cur.fetchone() is not None
+
+
+def _apply_paid_once(cur, conn, tenant_id, plan_id, payment_id, source, quote, plan, payment_row_id):
+    if not _activation_event_exists(cur, tenant_id, payment_id, source=source):
+        try:
+            subscription_model.apply_paid(
+                tenant_id,
+                plan_id,
+                note="%s %s" % (source, payment_id),
+                quote=_terms_from_quote(quote, plan),
+                payment_ref=str(payment_id)[:80],
+            )
+        except Exception:
+            logger.exception("Subscription activation failed after payment %s", payment_id)
+            raise ValueError(
+                "Payment was recorded. Subscription is not active yet. Retry."
+            ) from None
+    _mark_subscription_applied(cur, payment_row_id)
+    conn.commit()
+
+
+def _duplicate_or_recover(
+    cur, conn, existing, tenant_id, order_id, paid, plan_id, payment_id, source, quote, plan, total
+):
+    _assert_existing_payment_matches(existing, tenant_id, order_id, paid, plan_id, quote)
+    recovered = not int(existing.get("subscription_applied") or 0)
+    if recovered:
+        _apply_paid_once(
+            cur, conn, tenant_id, plan_id, payment_id, source, quote, plan, existing["id"]
+        )
+    return {
+        "duplicate": True,
+        "invoice_id": existing.get("invoice_id"),
+        "invoice_no": existing.get("invoice_no"),
+        "total_paise": total,
+        "recovered": recovered,
+    }
 
 
 def _next_invoice_no_unlocked(cur):
@@ -245,19 +351,20 @@ def fulfill(tenant_id, plan, payment_id, order_id, amount_paise, source="razorpa
         pay_locked = True
         existing = _load_payment(cur, payment_id)
         if existing:
-            duplicate = True
-            invoice_id = existing.get("invoice_id")
-            invoice_no = existing.get("invoice_no")
-            payment_row_id = existing["id"]
-            if int(existing.get("subscription_applied") or 0):
-                return {
-                    "duplicate": True,
-                    "invoice_id": invoice_id,
-                    "invoice_no": invoice_no,
-                    "total_paise": total,
-                    "recovered": False,
-                }
-            recovered = True
+            return _duplicate_or_recover(
+                cur,
+                conn,
+                existing,
+                tenant_id,
+                order_id,
+                paid,
+                plan_id,
+                payment_id,
+                source,
+                quote,
+                plan,
+                total,
+            )
         else:
             inserted = False
             last_integrity = None
@@ -283,21 +390,21 @@ def fulfill(tenant_id, plan, payment_id, order_id, amount_paise, source="razorpa
             if not inserted:
                 existing = _load_payment(cur, payment_id)
                 if existing:
-                    duplicate = True
-                    invoice_id = existing.get("invoice_id")
-                    invoice_no = existing.get("invoice_no")
-                    payment_row_id = existing["id"]
-                    recovered = not int(existing.get("subscription_applied") or 0)
-                    if not recovered:
-                        return {
-                            "duplicate": True,
-                            "invoice_id": invoice_id,
-                            "invoice_no": invoice_no,
-                            "total_paise": total,
-                            "recovered": False,
-                        }
-                else:
-                    raise ValueError("Could not allocate a platform invoice number.") from last_integrity
+                    return _duplicate_or_recover(
+                        cur,
+                        conn,
+                        existing,
+                        tenant_id,
+                        order_id,
+                        paid,
+                        plan_id,
+                        payment_id,
+                        source,
+                        quote,
+                        plan,
+                        total,
+                    )
+                raise ValueError("Could not allocate a platform invoice number.") from last_integrity
             else:
                 invoice_id = cur.lastrowid
                 applied_col = _has_payment_applied_col(cur)
@@ -324,22 +431,7 @@ def fulfill(tenant_id, plan, payment_id, order_id, amount_paise, source="razorpa
                 payment_row_id = cur.lastrowid
             conn.commit()
 
-        if not duplicate or recovered:
-            if not _activation_event_exists(cur, tenant_id, payment_id):
-                try:
-                    subscription_model.apply_paid(
-                        tenant_id,
-                        plan_id,
-                        note=f"{source} {payment_id}",
-                        quote=_terms_from_quote(quote, plan),
-                    )
-                except Exception:
-                    logger.exception("Subscription activation failed after payment %s", payment_id)
-                    raise ValueError(
-                        "Payment was recorded. Subscription is not active yet. Retry."
-                    ) from None
-            _mark_subscription_applied(cur, payment_row_id)
-            conn.commit()
+        _apply_paid_once(cur, conn, tenant_id, plan_id, payment_id, source, quote, plan, payment_row_id)
         return {
             "duplicate": duplicate,
             "invoice_id": invoice_id,
@@ -350,37 +442,21 @@ def fulfill(tenant_id, plan, payment_id, order_id, amount_paise, source="razorpa
     except IntegrityError:
         conn.rollback()
         existing = _load_payment(cur, payment_id)
-        if existing and int(existing.get("subscription_applied") or 0):
-            return {
-                "duplicate": True,
-                "invoice_id": existing.get("invoice_id"),
-                "invoice_no": existing.get("invoice_no"),
-                "total_paise": total,
-                "recovered": False,
-            }
         if existing:
-            if not _activation_event_exists(cur, tenant_id, payment_id):
-                try:
-                    subscription_model.apply_paid(
-                        tenant_id,
-                        plan_id,
-                        note=f"{source} {payment_id}",
-                        quote=_terms_from_quote(quote, plan),
-                    )
-                except Exception:
-                    logger.exception("Subscription activation failed after payment %s", payment_id)
-                    raise ValueError(
-                        "Payment was recorded. Subscription is not active yet. Retry."
-                    ) from None
-            _mark_subscription_applied(cur, existing["id"])
-            conn.commit()
-            return {
-                "duplicate": True,
-                "invoice_id": existing.get("invoice_id"),
-                "invoice_no": existing.get("invoice_no"),
-                "total_paise": total,
-                "recovered": True,
-            }
+            return _duplicate_or_recover(
+                cur,
+                conn,
+                existing,
+                tenant_id,
+                order_id,
+                paid,
+                plan_id,
+                payment_id,
+                source,
+                quote,
+                plan,
+                total,
+            )
         raise
     except Exception:
         conn.rollback()
