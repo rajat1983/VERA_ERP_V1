@@ -37,25 +37,56 @@ def _ensure_line_unit_cost(cur):
     """Historical product cost on sale lines for accurate gross profit."""
     if _has_table(cur, "sale_items"):
         _add_column(cur, "sale_items", "unit_cost", "unit_cost DECIMAL(12,4) DEFAULT NULL")
+        _add_column(
+            cur,
+            "sale_items",
+            "unit_cost_origin",
+            "unit_cost_origin VARCHAR(20) DEFAULT NULL",
+        )
         if _has_table(cur, "products") and _has_column(cur, "sale_items", "tenant_id"):
+            cur.execute(
+                """
+                UPDATE sale_items
+                SET unit_cost_origin = 'backfill'
+                WHERE unit_cost IS NOT NULL
+                  AND (unit_cost_origin IS NULL OR unit_cost_origin = '')
+                """
+            )
             cur.execute(
                 """
                 UPDATE sale_items si
                 INNER JOIN products p
                     ON p.id = si.product_id AND p.tenant_id = si.tenant_id
-                SET si.unit_cost = p.cost_price
+                SET si.unit_cost = p.cost_price,
+                    si.unit_cost_origin = 'backfill'
                 WHERE si.unit_cost IS NULL
                 """
             )
     if _has_table(cur, "pos_sale_items"):
         _add_column(cur, "pos_sale_items", "unit_cost", "unit_cost DECIMAL(12,4) DEFAULT NULL")
+        _add_column(
+            cur,
+            "pos_sale_items",
+            "unit_cost_origin",
+            "unit_cost_origin VARCHAR(20) DEFAULT NULL",
+        )
         if _has_table(cur, "products") and _has_column(cur, "pos_sale_items", "tenant_id"):
+            cur.execute(
+                """
+                UPDATE pos_sale_items
+                SET unit_cost_origin = 'backfill'
+                WHERE unit_cost IS NOT NULL
+                  AND (unit_cost_origin IS NULL OR unit_cost_origin = '')
+                  AND item_type = 'product'
+                """
+            )
             cur.execute(
                 """
                 UPDATE pos_sale_items psi
                 INNER JOIN products p
                     ON p.id = psi.product_id AND p.tenant_id = psi.tenant_id
-                SET psi.unit_cost = p.cost_price
+                SET psi.unit_cost = p.cost_price,
+                    psi.unit_cost_origin = 'backfill'
                 WHERE psi.unit_cost IS NULL AND psi.item_type = 'product'
                 """
             )

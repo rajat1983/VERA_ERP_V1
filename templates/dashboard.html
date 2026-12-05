@@ -2,10 +2,10 @@
 {% block title %}Dashboard — VERA ERP{% endblock %}
 {% block page_title %}Dashboard{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/vera-dashboard.css') }}?v=10">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/vera-dashboard.css') }}?v=11">
 {% endblock %}
 {% block extra_head %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" crossorigin="anonymous"></script>
+<script src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
 {% endblock %}
 {% block content %}
 {% macro delta_chip(delta) -%}
@@ -91,7 +91,11 @@
         </div>
         <div class="dash-kpi-value">₹ {{ "{:,.2f}".format(kpi.profit) }}</div>
         {{ delta_chip(kpi.profit_delta) }}
-        <div class="dash-kpi-hint">Ex-GST, after discounts, historical cost</div>
+        {% if kpi.profit_quality == 'estimated' %}
+        <div class="dash-kpi-hint">Estimated · {{ kpi.profit_estimated_lines }} line{{ 's' if kpi.profit_estimated_lines != 1 else '' }} use backfilled current cost, not cost at sale</div>
+        {% else %}
+        <div class="dash-kpi-hint">Verified · cost captured at sale, ex-GST after discounts</div>
+        {% endif %}
       </div>
     </div>
     <div class="col-6 col-lg-4 col-xl-2">
@@ -116,7 +120,7 @@
       </div>
     </div>
     <div class="col-6 col-lg-4 col-xl-2">
-      <a class="dash-kpi dash-kpi-link {% if kpi.low_stock %}dash-kpi-danger{% endif %}" href="/stock/low">
+      <a class="dash-kpi dash-kpi-link {% if kpi.low_stock %}dash-kpi-danger{% endif %}" href="{{ url_for('inventory.low_stock') }}">
         <div class="dash-kpi-top">
           <span class="dash-kpi-icon" aria-hidden="true"><i class="bi bi-box-seam"></i></span>
           <div class="dash-kpi-label">Low stock</div>
@@ -129,25 +133,25 @@
 
   <div class="dash-actions mb-3" role="navigation" aria-label="Quick actions">
     {% if can('create', 'sales') %}
-    <a class="dash-act dash-act-sale" href="/sales/add"><i class="bi bi-plus-lg" aria-hidden="true"></i> New sale</a>
+    <a class="dash-act dash-act-sale" href="{{ url_for('sales.add_sale') }}"><i class="bi bi-plus-lg" aria-hidden="true"></i> New sale</a>
     {% endif %}
     {% if plan_allows('pos') and can('create', 'sales') %}
-    <a class="dash-act dash-act-pos" href="/pos"><i class="bi bi-shop" aria-hidden="true"></i> Open POS</a>
+    <a class="dash-act dash-act-pos" href="{{ url_for('pos.index') }}"><i class="bi bi-shop" aria-hidden="true"></i> Open POS</a>
     {% endif %}
     {% if can('create', 'purchase') %}
-    <a class="dash-act dash-act-purchase" href="/purchases/add"><i class="bi bi-truck" aria-hidden="true"></i> New purchase</a>
+    <a class="dash-act dash-act-purchase" href="{{ url_for('purchase.add_purchase') }}"><i class="bi bi-truck" aria-hidden="true"></i> New purchase</a>
     {% endif %}
     {% if can('pay') %}
     <a class="dash-act dash-act-payment" href="{{ url_for('payment.list_payments') }}"><i class="bi bi-wallet2" aria-hidden="true"></i> Record payment</a>
     {% endif %}
     {% if can('create', 'product') %}
-    <a class="dash-act dash-act-product" href="/products/add"><i class="bi bi-box" aria-hidden="true"></i> New product</a>
+    <a class="dash-act dash-act-product" href="{{ url_for('product.add_product') }}"><i class="bi bi-box" aria-hidden="true"></i> New product</a>
     {% endif %}
     {% if can('create', 'customer') %}
-    <a class="dash-act dash-act-customer" href="/customer/add"><i class="bi bi-person-plus" aria-hidden="true"></i> New customer</a>
+    <a class="dash-act dash-act-customer" href="{{ url_for('customer.add') }}"><i class="bi bi-person-plus" aria-hidden="true"></i> New customer</a>
     {% endif %}
     {% if plan_allows('production') and can('create', 'production') %}
-    <a class="dash-act dash-act-production" href="/production/add"><i class="bi bi-gear" aria-hidden="true"></i> New production</a>
+    <a class="dash-act dash-act-production" href="{{ url_for('production.add_production') }}"><i class="bi bi-gear" aria-hidden="true"></i> New production</a>
     {% endif %}
   </div>
 
@@ -167,11 +171,11 @@
         </div>
         <div class="card-body py-2">
           {% if sales_by_date %}
-          <div class="dash-chart" role="img" aria-label="Sales by date chart">
-            <canvas id="salesChart"></canvas>
+          <div class="dash-chart">
+            <canvas id="salesChart" role="img" aria-labelledby="sales-chart-caption"></canvas>
           </div>
           <table class="table table-sm chart-data-table chart-data-fallback mb-0">
-            <caption>Sales trend amounts by date (invoice and POS)</caption>
+            <caption id="sales-chart-caption">Sales trend amounts by date (invoice and POS)</caption>
             <thead><tr><th>Date</th><th class="text-end">Invoice</th><th class="text-end">POS</th><th class="text-end">Total</th></tr></thead>
             <tbody>
               {% for row in sales_by_date %}
@@ -198,14 +202,14 @@
         </div>
         <div class="card-body py-2">
           {% if payments.pending_count or payments.partial_count or payments.paid_count %}
-          <div class="dash-chart dash-chart-donut" role="img" aria-label="Invoice payment status chart">
-            <canvas id="invoiceStatusChart"></canvas>
+          <div class="dash-chart dash-chart-donut">
+            <canvas id="invoiceStatusChart" role="img" aria-labelledby="invoice-chart-caption"></canvas>
           </div>
           {% else %}
           <p class="dash-empty mb-2">No confirmed invoices yet.</p>
           {% endif %}
           <table class="table table-sm chart-data-table {% if payments.pending_count or payments.partial_count or payments.paid_count %}chart-data-fallback{% endif %} mb-0">
-            <caption>Invoice payment status counts</caption>
+            <caption id="invoice-chart-caption">Invoice payment status counts</caption>
             <thead><tr><th>Status</th><th class="text-end">Count</th></tr></thead>
             <tbody>
               <tr><td>Pending</td><td class="text-end">{{ payments.pending_count }}</td></tr>
@@ -223,17 +227,18 @@
         </div>
         <div class="card-body py-2">
           {% if top_products %}
-          <div class="dash-chart dash-chart-donut" role="img" aria-label="Top products by quantity">
-            <canvas id="topProductsChart"></canvas>
+          <div class="dash-chart dash-chart-donut">
+            <canvas id="topProductsChart" role="img" aria-labelledby="products-chart-caption"></canvas>
           </div>
           <table class="table table-sm chart-data-table chart-data-fallback mb-0">
-            <caption>Top products by quantity sold in range</caption>
-            <thead><tr><th>Product</th><th class="text-end">Qty</th></tr></thead>
+            <caption id="products-chart-caption">Top products by quantity sold in range</caption>
+            <thead><tr><th>Product</th><th class="text-end">Qty</th><th class="text-end">Net revenue</th></tr></thead>
             <tbody>
               {% for p in top_products %}
               <tr>
                 <td>{{ p.name }}</td>
                 <td class="text-end">{{ p.total_qty }}</td>
+                <td class="text-end">₹ {{ "{:,.2f}".format(p.revenue) }}</td>
               </tr>
               {% endfor %}
             </tbody>
@@ -255,11 +260,11 @@
         </div>
         <div class="card-body py-2">
           {% if collections_by_date %}
-          <div class="dash-chart dash-chart-slim" role="img" aria-label="Collections by payment date">
-            <canvas id="collectionsChart"></canvas>
+          <div class="dash-chart dash-chart-slim">
+            <canvas id="collectionsChart" role="img" aria-labelledby="collections-chart-caption"></canvas>
           </div>
           <table class="table table-sm chart-data-table chart-data-fallback mb-0">
-            <caption>Collections by payment date</caption>
+            <caption id="collections-chart-caption">Collections by payment date</caption>
             <thead><tr><th>Date</th><th class="text-end">Collected</th></tr></thead>
             <tbody>
               {% for row in collections_by_date %}
@@ -283,7 +288,7 @@
               {% if can('pay') %}
               <a href="{{ url_for('payment.list_payments') }}" class="small">Record payment</a>
               {% elif can('view', 'sales') %}
-              <a href="/sales" class="small">View sales</a>
+              <a href="{{ url_for('sales.list_sales') }}" class="small">View sales</a>
               {% endif %}
             </div>
             <div class="table-responsive">
@@ -330,7 +335,7 @@
             <div class="card-header dash-card-header">
               <h2>Outstanding payables</h2>
               {% if can('view', 'purchase') %}
-              <a href="/purchases" class="small">Purchases</a>
+              <a href="{{ url_for('purchase.list_purchases') }}" class="small">Purchases</a>
               {% endif %}
             </div>
             <div class="table-responsive">
@@ -408,8 +413,8 @@
         <div class="card-body py-2">
           {% if alerts %}
             {% for alert in alerts %}
-              {% if alert.href %}
-              <a class="dash-alert dash-alert-{{ alert.type }}" href="{{ alert.href }}">{{ alert.message }}</a>
+              {% if alert.endpoint %}
+              <a class="dash-alert dash-alert-{{ alert.type }}" href="{{ url_for(alert.endpoint) }}">{{ alert.message }}</a>
               {% else %}
               <div class="dash-alert dash-alert-{{ alert.type }}">{{ alert.message }}</div>
               {% endif %}
@@ -428,7 +433,7 @@
         <div class="card-header dash-card-header">
           <h2>Recent documents</h2>
           {% if can('view', 'sales') %}
-          <a href="/sales" class="small">Sales</a>
+          <a href="{{ url_for('sales.list_sales') }}" class="small">Sales</a>
           {% endif %}
         </div>
         <div class="table-responsive">
@@ -458,7 +463,7 @@
                   {% if r.module == "Sale" and can('view', 'sales') %}
                     <a href="{{ url_for('sales.sale_view', sale_id=r.record_id) }}">{{ r.number }}</a>
                   {% elif r.module == "POS" and plan_allows('pos') %}
-                    <a href="/pos">{{ r.number }}</a>
+                    <a href="{{ url_for('pos.index') }}">{{ r.number }}</a>
                   {% elif r.module == "Purchase" and can('view', 'purchase') %}
                     <a href="{{ url_for('purchase.view_purchase', id=r.record_id) }}">{{ r.number }}</a>
                   {% else %}
@@ -479,12 +484,12 @@
       <div class="card dash-card mb-3">
         <div class="card-header dash-card-header">
           <h2>Low stock</h2>
-          <a href="/stock/low" class="small">Open list</a>
+          <a href="{{ url_for('inventory.low_stock') }}" class="small">Open list</a>
         </div>
         <div class="card-body py-2">
           {% if low_stock_products %}
             {% for p in low_stock_products %}
-              <a class="dash-stock-row" href="/stock/low">
+              <a class="dash-stock-row" href="{{ url_for('inventory.low_stock') }}">
                 <span>{{ p.name }}</span>
                 <span>{{ p.stock_qty }} / {{ p.low_stock_threshold }}</span>
               </a>
@@ -506,7 +511,7 @@
             <thead>
               <tr>
                 <th>Date</th>
-                <th>Invoice</th>
+                <th>Reference</th>
                 <th>Mode</th>
                 <th class="text-end">Amount</th>
               </tr>
@@ -514,12 +519,22 @@
             <tbody>
               {% for p in recent_payments %}
               <tr>
-                <td>{{ p.payment_date.strftime('%d-%b-%Y') if p.payment_date else p.payment_date }}</td>
+                <td>{{ p.payment_date.strftime('%d-%b-%Y') if p.payment_date and p.payment_date.strftime is defined else p.payment_date }}</td>
                 <td>
-                  {% if can('view', 'sales') %}
-                  <a href="{{ url_for('sales.sale_view', sale_id=p.sale_id) }}">{{ p.invoice_no }}</a>
+                  {% if p.source == 'POS' %}
+                    <span class="badge text-bg-info">POS</span>
+                    {% if plan_allows('pos') %}
+                    <a href="{{ url_for('pos.index') }}">{{ p.invoice_no }}</a>
+                    {% else %}
+                    {{ p.invoice_no }}
+                    {% endif %}
                   {% else %}
-                  {{ p.invoice_no }}
+                    <span class="badge text-bg-success">Sale</span>
+                    {% if can('view', 'sales') and p.sale_id %}
+                    <a href="{{ url_for('sales.sale_view', sale_id=p.sale_id) }}">{{ p.invoice_no }}</a>
+                    {% else %}
+                    {{ p.invoice_no }}
+                    {% endif %}
                   {% endif %}
                   <div class="text-muted small">{{ p.customer_name }}</div>
                 </td>
@@ -561,5 +576,5 @@
 } | tojson }}</script>
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/dashboard-charts.js') }}?v=10" defer></script>
+<script src="{{ url_for('static', filename='js/dashboard-charts.js') }}?v=11" defer></script>
 {% endblock %}

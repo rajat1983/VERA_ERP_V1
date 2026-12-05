@@ -2,6 +2,9 @@
   if (typeof Chart === "undefined") {
     return;
   }
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return;
+  }
   var node = document.getElementById("dash-chart-data");
   if (!node) {
     return;
@@ -22,6 +25,9 @@
     if (!el) {
       return;
     }
+    config.options = config.options || {};
+    config.options.plugins = config.options.plugins || {};
+    config.options.plugins.tooltip = config.options.plugins.tooltip || { enabled: true };
     new Chart(el, config);
   }
 

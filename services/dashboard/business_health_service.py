@@ -3,6 +3,26 @@ from config.business_health_rules import BUSINESS_HEALTH, STATUS
 from utils.tenant import tid
 
 
+def stock_health_deductions(on_hand_low, stockouts, product_count):
+    """
+    Partition catalog so Low Stock and Inventory do not score the same SKU twice.
+
+    Low stock: 0 < qty <= reorder (still on hand).
+    Inventory coverage: stockouts (qty <= 0) as a share of the catalog.
+    """
+    low_weight = BUSINESS_HEALTH["LOW_STOCK_WEIGHT"]
+    inv_weight = BUSINESS_HEALTH["INVENTORY_WEIGHT"]
+    on_hand_low = int(on_hand_low or 0)
+    stockouts = int(stockouts or 0)
+    product_count = int(product_count or 0)
+    low_deduction = min(on_hand_low * 2, low_weight) if on_hand_low else 0
+    if product_count == 0:
+        inv_deduction = inv_weight
+    else:
+        inv_deduction = min(inv_weight, int(round(stockouts / product_count * inv_weight)))
+    return low_deduction, inv_deduction, low_weight, inv_weight
+
+
 class BusinessHealthService:
     """Snapshot health score using every configured BUSINESS_HEALTH weight."""
 
@@ -29,15 +49,22 @@ class BusinessHealthService:
 
         cur.execute(
             """
-            SELECT COUNT(*) AS total
+            SELECT
+                COUNT(*) AS products,
+                IFNULL(SUM(stock_qty > 0 AND stock_qty <= low_stock_threshold), 0) AS on_hand_low,
+                IFNULL(SUM(stock_qty <= 0), 0) AS stockouts
             FROM products
-            WHERE tenant_id=%s AND stock_qty <= low_stock_threshold
+            WHERE tenant_id=%s
             """,
             (tenant_id,),
         )
-        low_stock = int(cur.fetchone()["total"] or 0)
-        low_weight = BUSINESS_HEALTH["LOW_STOCK_WEIGHT"]
-        low_deduction = min(low_stock * 2, low_weight) if low_stock else 0
+        stock = cur.fetchone()
+        product_count = int(stock["products"] or 0)
+        on_hand_low = int(stock["on_hand_low"] or 0)
+        stockouts = int(stock["stockouts"] or 0)
+        low_deduction, inv_deduction, low_weight, inv_weight = stock_health_deductions(
+            on_hand_low, stockouts, product_count
+        )
         score -= low_deduction
         factors.append(
             {
@@ -46,17 +73,17 @@ class BusinessHealthService:
                 "weight": low_weight,
                 "deduction": low_deduction,
                 "detail": (
-                    f"{low_stock} SKU(s) at or below reorder; "
-                    f"2 points each, capped at {low_weight}."
+                    f"{on_hand_low} on-hand SKU(s) at or below reorder "
+                    f"(excludes stockouts); 2 points each, capped at {low_weight}."
                 ),
             }
         )
-        if low_stock:
+        if on_hand_low:
             reasons.append(
                 {
                     "type": "warning",
                     "title": "Low Stock",
-                    "message": f"{low_stock} products require replenishment.",
+                    "message": f"{on_hand_low} products are still on hand but need replenishment.",
                 }
             )
 
@@ -169,18 +196,14 @@ class BusinessHealthService:
                 }
             )
 
-        cur.execute("SELECT COUNT(*) AS total FROM products WHERE tenant_id=%s", (tenant_id,))
-        product_count = int(cur.fetchone()["total"] or 0)
-        inv_weight = BUSINESS_HEALTH["INVENTORY_WEIGHT"]
         if product_count == 0:
-            inv_deduction = inv_weight
             inv_detail = "No products on file; full inventory weight deducted."
         else:
-            ratio = low_stock / product_count
-            inv_deduction = min(inv_weight, int(round(ratio * inv_weight)))
+            ratio = stockouts / product_count
             inv_detail = (
-                f"{low_stock} of {product_count} SKUs at reorder "
-                f"({ratio:.0%}); deduction is that share of {inv_weight}."
+                f"{stockouts} of {product_count} SKUs are out of stock "
+                f"({ratio:.0%}); deduction is that share of {inv_weight}. "
+                "Stockouts are not also counted under Low stock."
             )
         score -= inv_deduction
         factors.append(

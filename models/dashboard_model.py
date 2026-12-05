@@ -98,13 +98,16 @@ class DashboardQueries:
 
     def gross_profit(self, start, end):
         sale_sql = """
-            SELECT IFNULL(SUM(
-                (si.qty * si.price)
-                - CASE WHEN totals.doc_sub > 0
-                    THEN (si.qty * si.price) / totals.doc_sub * IFNULL(s.discount_amount, 0)
-                    ELSE 0 END
-                - si.qty * COALESCE(si.unit_cost, p.cost_price, 0)
-            ), 0) AS profit
+            SELECT
+                IFNULL(SUM(
+                    (si.qty * si.price)
+                    - CASE WHEN totals.doc_sub > 0
+                        THEN (si.qty * si.price) / totals.doc_sub * IFNULL(s.discount_amount, 0)
+                        ELSE 0 END
+                    - si.qty * COALESCE(si.unit_cost, p.cost_price, 0)
+                ), 0) AS profit,
+                IFNULL(SUM(CASE WHEN IFNULL(si.unit_cost_origin, '') = 'captured' THEN 1 ELSE 0 END), 0) AS captured_lines,
+                IFNULL(SUM(CASE WHEN IFNULL(si.unit_cost_origin, '') <> 'captured' THEN 1 ELSE 0 END), 0) AS estimated_lines
             FROM sale_items si
             INNER JOIN sales s
                 ON s.id = si.sale_id AND s.tenant_id = si.tenant_id
@@ -121,15 +124,22 @@ class DashboardQueries:
               AND DATE(s.sale_date) >= %s AND DATE(s.sale_date) <= %s
         """
         pos_sql = """
-            SELECT IFNULL(SUM(
-                (psi.qty * psi.price)
-                - CASE WHEN totals.doc_sub > 0
-                    THEN (psi.qty * psi.price) / totals.doc_sub * IFNULL(ps.discount_amount, 0)
-                    ELSE 0 END
-                - CASE WHEN psi.item_type = 'product'
-                    THEN psi.qty * COALESCE(psi.unit_cost, p.cost_price, 0)
-                    ELSE 0 END
-            ), 0) AS profit
+            SELECT
+                IFNULL(SUM(
+                    (psi.qty * psi.price)
+                    - CASE WHEN totals.doc_sub > 0
+                        THEN (psi.qty * psi.price) / totals.doc_sub * IFNULL(ps.discount_amount, 0)
+                        ELSE 0 END
+                    - CASE WHEN psi.item_type = 'product'
+                        THEN psi.qty * COALESCE(psi.unit_cost, p.cost_price, 0)
+                        ELSE 0 END
+                ), 0) AS profit,
+                IFNULL(SUM(CASE
+                    WHEN psi.item_type = 'product'
+                     AND IFNULL(psi.unit_cost_origin, '') = 'captured' THEN 1 ELSE 0 END), 0) AS captured_lines,
+                IFNULL(SUM(CASE
+                    WHEN psi.item_type = 'product'
+                     AND IFNULL(psi.unit_cost_origin, '') <> 'captured' THEN 1 ELSE 0 END), 0) AS estimated_lines
             FROM pos_sale_items psi
             INNER JOIN pos_sales ps
                 ON ps.id = psi.pos_sale_id AND ps.tenant_id = psi.tenant_id
@@ -145,10 +155,17 @@ class DashboardQueries:
               AND DATE(ps.sale_date) >= %s AND DATE(ps.sale_date) <= %s
         """
         self._exec(sale_sql, (self.tid, self.tid, start, end))
-        profit = _f(self.cur.fetchone()["profit"])
+        sale_row = self.cur.fetchone()
         self._exec(pos_sql, (self.tid, self.tid, start, end))
-        profit += _f(self.cur.fetchone()["profit"])
-        return profit
+        pos_row = self.cur.fetchone()
+        estimated = int(sale_row["estimated_lines"] or 0) + int(pos_row["estimated_lines"] or 0)
+        captured = int(sale_row["captured_lines"] or 0) + int(pos_row["captured_lines"] or 0)
+        return {
+            "amount": _f(sale_row["profit"]) + _f(pos_row["profit"]),
+            "quality": "estimated" if estimated else "verified",
+            "estimated_lines": estimated,
+            "captured_lines": captured,
+        }
 
     def collections(self, start, end):
         self._exec(
@@ -300,32 +317,48 @@ class DashboardQueries:
             FROM (
                 SELECT p.id,
                        CONVERT(p.name USING utf8mb4) COLLATE utf8mb4_unicode_ci AS name,
-                       SUM(i.qty) AS total_qty,
-                       SUM(i.qty * i.price) AS revenue
+                       i.qty AS total_qty,
+                       (i.qty * i.price)
+                         - CASE WHEN totals.doc_sub > 0
+                             THEN (i.qty * i.price) / totals.doc_sub * IFNULL(s.discount_amount, 0)
+                             ELSE 0 END AS revenue
                 FROM sale_items i
                 INNER JOIN products p ON p.id = i.product_id AND p.tenant_id = i.tenant_id
                 INNER JOIN sales s ON s.id = i.sale_id AND s.tenant_id = i.tenant_id
+                INNER JOIN (
+                    SELECT sale_id, tenant_id, SUM(qty * price) AS doc_sub
+                    FROM sale_items
+                    WHERE tenant_id=%s
+                    GROUP BY sale_id, tenant_id
+                ) totals ON totals.sale_id = s.id AND totals.tenant_id = s.tenant_id
                 WHERE i.tenant_id=%s
                   AND IFNULL(s.sale_status, 'Confirmed') <> 'Cancelled'
                   AND DATE(s.sale_date) >= %s AND DATE(s.sale_date) <= %s
-                GROUP BY p.id, CONVERT(p.name USING utf8mb4) COLLATE utf8mb4_unicode_ci
                 UNION ALL
                 SELECT p.id,
                        CONVERT(p.name USING utf8mb4) COLLATE utf8mb4_unicode_ci AS name,
-                       SUM(psi.qty) AS total_qty,
-                       SUM(psi.qty * psi.price) AS revenue
+                       psi.qty AS total_qty,
+                       (psi.qty * psi.price)
+                         - CASE WHEN totals.doc_sub > 0
+                             THEN (psi.qty * psi.price) / totals.doc_sub * IFNULL(ps.discount_amount, 0)
+                             ELSE 0 END AS revenue
                 FROM pos_sale_items psi
                 INNER JOIN products p ON p.id = psi.product_id AND p.tenant_id = psi.tenant_id
                 INNER JOIN pos_sales ps ON ps.id = psi.pos_sale_id AND ps.tenant_id = psi.tenant_id
+                INNER JOIN (
+                    SELECT pos_sale_id, tenant_id, SUM(qty * price) AS doc_sub
+                    FROM pos_sale_items
+                    WHERE tenant_id=%s
+                    GROUP BY pos_sale_id, tenant_id
+                ) totals ON totals.pos_sale_id = ps.id AND totals.tenant_id = ps.tenant_id
                 WHERE psi.tenant_id=%s AND psi.item_type='product'
                   AND DATE(ps.sale_date) >= %s AND DATE(ps.sale_date) <= %s
-                GROUP BY p.id, CONVERT(p.name USING utf8mb4) COLLATE utf8mb4_unicode_ci
             ) x
             GROUP BY id, name
             ORDER BY total_qty DESC
             LIMIT %s
             """,
-            (self.tid, start, end, self.tid, start, end, limit),
+            (self.tid, self.tid, start, end, self.tid, self.tid, start, end, limit),
         )
         return [
             {
@@ -507,22 +540,48 @@ class DashboardQueries:
     def recent_payments(self, limit=8):
         self._exec(
             """
-            SELECT
-                p.payment_date,
-                p.amount,
-                p.payment_mode,
-                p.reference_no,
-                s.invoice_no,
-                s.id AS sale_id,
-                c.name AS customer_name
-            FROM payments p
-            INNER JOIN sales s ON s.id = p.sale_id AND s.tenant_id = p.tenant_id
-            INNER JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
-            WHERE p.tenant_id=%s
-            ORDER BY p.id DESC
+            SELECT payment_date, amount, payment_mode, reference_no, invoice_no,
+                   sale_id, pos_sale_id, customer_name, source
+            FROM (
+                SELECT
+                    p.payment_date AS payment_date,
+                    p.id AS sort_id,
+                    p.amount AS amount,
+                    CONVERT(p.payment_mode USING utf8mb4) COLLATE utf8mb4_unicode_ci AS payment_mode,
+                    CONVERT(IFNULL(p.reference_no, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci AS reference_no,
+                    CONVERT(s.invoice_no USING utf8mb4) COLLATE utf8mb4_unicode_ci AS invoice_no,
+                    s.id AS sale_id,
+                    CAST(NULL AS SIGNED) AS pos_sale_id,
+                    CONVERT(c.name USING utf8mb4) COLLATE utf8mb4_unicode_ci AS customer_name,
+                    CONVERT('Sale' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source
+                FROM payments p
+                INNER JOIN sales s ON s.id = p.sale_id AND s.tenant_id = p.tenant_id
+                INNER JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
+                WHERE p.tenant_id=%s
+                  AND IFNULL(s.sale_status, 'Confirmed') <> 'Cancelled'
+                UNION ALL
+                SELECT
+                    DATE(pp.created_at) AS payment_date,
+                    pp.id AS sort_id,
+                    pp.amount AS amount,
+                    CONVERT(pp.payment_mode USING utf8mb4) COLLATE utf8mb4_unicode_ci AS payment_mode,
+                    CONVERT('' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS reference_no,
+                    CONVERT(ps.bill_no USING utf8mb4) COLLATE utf8mb4_unicode_ci AS invoice_no,
+                    CAST(NULL AS SIGNED) AS sale_id,
+                    ps.id AS pos_sale_id,
+                    CONVERT(IFNULL(c.name, 'Walk-in') USING utf8mb4) COLLATE utf8mb4_unicode_ci AS customer_name,
+                    CONVERT('POS' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source
+                FROM pos_payments pp
+                INNER JOIN pos_sales ps
+                    ON ps.id = pp.pos_sale_id AND ps.tenant_id = pp.tenant_id
+                LEFT JOIN customers c
+                    ON c.id = ps.customer_id AND c.tenant_id = ps.tenant_id
+                WHERE pp.tenant_id=%s
+            ) x
+            ORDER BY payment_date DESC, sort_id DESC
             LIMIT %s
             """,
-            (self.tid, limit),
+            (self.tid, self.tid, limit),
         )
         return [
             {
@@ -532,7 +591,9 @@ class DashboardQueries:
                 "reference_no": r["reference_no"],
                 "invoice_no": r["invoice_no"],
                 "sale_id": r["sale_id"],
+                "pos_sale_id": r["pos_sale_id"],
                 "customer_name": r["customer_name"],
+                "source": r["source"],
             }
             for r in self.cur.fetchall()
         ]
@@ -543,7 +604,7 @@ class DashboardQueries:
             alerts.append(
                 {
                     "type": "danger",
-                    "href": "/stock/low",
+                    "endpoint": "inventory.low_stock",
                     "message": f"{low_stock} product{'s' if low_stock != 1 else ''} below reorder level",
                 }
             )
@@ -551,7 +612,7 @@ class DashboardQueries:
             alerts.append(
                 {
                     "type": "warning",
-                    "href": "/payments",
+                    "endpoint": "payment.list_payments",
                     "message": f"{outstanding_count} invoice{'s' if outstanding_count != 1 else ''} with unpaid balance",
                 }
             )
@@ -559,7 +620,7 @@ class DashboardQueries:
             alerts.append(
                 {
                     "type": "info",
-                    "href": "/purchases",
+                    "endpoint": "purchase.list_purchases",
                     "message": f"{payables_count} vendor bill{'s' if payables_count != 1 else ''} still payable",
                 }
             )

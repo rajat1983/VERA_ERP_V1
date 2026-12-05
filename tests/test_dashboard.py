@@ -5,6 +5,7 @@ import pytest
 from flask import g, session
 
 from utils.dashboard_dates import resolve_date_scope
+from services.dashboard.business_health_service import stock_health_deductions
 from utils.dashboard_finance import allocated_discount, line_gross_profit, period_delta
 from utils.tenant import tid
 from config.business_health_rules import BUSINESS_HEALTH
@@ -58,6 +59,17 @@ def test_period_delta():
     assert flat["pct"] is None
     new = period_delta(10, 0)
     assert new["pct"] == 100.0
+
+
+def test_health_does_not_double_count_low_stock_and_inventory():
+    # 5 on-hand low + 5 stockouts of 10 SKUs must not apply both weights to all 10
+    low, inv, low_w, inv_w = stock_health_deductions(5, 5, 10)
+    assert low == 10
+    assert inv == 18
+    assert low + inv < low_w + inv_w
+    empty_low, empty_inv, _, _ = stock_health_deductions(0, 0, 0)
+    assert empty_low == 0
+    assert empty_inv == inv_w
 
 
 def test_health_weights_complete():
@@ -153,10 +165,24 @@ def _ensure_core_tables(cur):
             qty DECIMAL(12,3) NOT NULL,
             price DECIMAL(12,2) NOT NULL,
             line_total DECIMAL(12,2) NOT NULL,
-            unit_cost DECIMAL(12,4) DEFAULT NULL
+            unit_cost DECIMAL(12,4) DEFAULT NULL,
+            unit_cost_origin VARCHAR(20) DEFAULT NULL
         )
         """
     )
+    for table in ("sale_items", "pos_sale_items"):
+        if not _table_exists(cur, table):
+            continue
+        cur.execute("SHOW COLUMNS FROM `%s` LIKE 'unit_cost'" % table)
+        if not cur.fetchone():
+            cur.execute(
+                "ALTER TABLE `%s` ADD COLUMN unit_cost DECIMAL(12,4) DEFAULT NULL" % table
+            )
+        cur.execute("SHOW COLUMNS FROM `%s` LIKE 'unit_cost_origin'" % table)
+        if not cur.fetchone():
+            cur.execute(
+                "ALTER TABLE `%s` ADD COLUMN unit_cost_origin VARCHAR(20) DEFAULT NULL" % table
+            )
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS purchases (
@@ -192,6 +218,9 @@ def _cleanup_dash(codes):
         if ids:
             fmt = ",".join(["%s"] * len(ids))
             for table in (
+                "pos_payments",
+                "pos_sale_items",
+                "pos_sales",
                 "payments",
                 "sale_items",
                 "sales",
@@ -232,7 +261,9 @@ def dash_tenants():
     _cleanup_dash(codes)
 
 
-def _seed_sale(cur, tenant_id, invoice, total, status, unit_cost, price, qty, discount_amount=0):
+def _seed_sale(
+    cur, tenant_id, invoice, total, status, unit_cost, price, qty, discount_amount=0, origin="captured"
+):
     cur.execute(
         """
         INSERT INTO customers (tenant_id, customer_code, name, status)
@@ -262,10 +293,10 @@ def _seed_sale(cur, tenant_id, invoice, total, status, unit_cost, price, qty, di
     sale_id = cur.lastrowid
     cur.execute(
         """
-        INSERT INTO sale_items (tenant_id, sale_id, product_id, qty, price, line_total, unit_cost)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO sale_items (tenant_id, sale_id, product_id, qty, price, line_total, unit_cost, unit_cost_origin)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
-        (tenant_id, sale_id, product_id, qty, price, qty * price, unit_cost),
+        (tenant_id, sale_id, product_id, qty, price, qty * price, unit_cost, origin),
     )
     return sale_id
 
@@ -297,7 +328,8 @@ def test_tenant_isolation_and_profit_uses_unit_cost(dash_tenants):
             profit = q.gross_profit(today, today)
             assert totals["invoice_sales"] == 100.0
             assert totals["sales"] == 100.0
-            assert profit == 60.0
+            assert profit["amount"] == 60.0
+            assert profit["quality"] == "verified"
         finally:
             cur.close()
             conn.close()
@@ -353,6 +385,147 @@ def test_collections_use_payment_date_not_sale_date(dash_tenants):
             q = DashboardQueries(cur)
             assert q.collections(today, today) == 0.0
             assert q.collections(old, old) == 40.0
+        finally:
+            cur.close()
+            conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_backfilled_cost_is_estimated_profit(dash_tenants):
+    from db import get_db_connection
+    from models.dashboard_model import DashboardQueries
+
+    tenant_a, _tenant_b = dash_tenants
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        _seed_sale(
+            cur,
+            tenant_a["id"],
+            "DA-EST",
+            100,
+            "Confirmed",
+            unit_cost=40,
+            price=100,
+            qty=1,
+            origin="backfill",
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+    today = date.today().isoformat()
+    ctx = _flask_ctx(tenant_a["id"])
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            profit = DashboardQueries(cur).gross_profit(today, today)
+            assert profit["amount"] == 60.0
+            assert profit["quality"] == "estimated"
+            assert profit["estimated_lines"] == 1
+        finally:
+            cur.close()
+            conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_top_products_allocate_document_discount(dash_tenants):
+    from db import get_db_connection
+    from models.dashboard_model import DashboardQueries
+
+    tenant_a, _tenant_b = dash_tenants
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        _seed_sale(
+            cur,
+            tenant_a["id"],
+            "DA-DISC",
+            90,
+            "Confirmed",
+            unit_cost=10,
+            price=100,
+            qty=1,
+            discount_amount=10,
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+    today = date.today().isoformat()
+    ctx = _flask_ctx(tenant_a["id"])
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            rows = DashboardQueries(cur).top_products(today, today)
+            assert rows
+            assert rows[0]["revenue"] == 90.0
+        finally:
+            cur.close()
+            conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_recent_payments_include_pos(dash_tenants):
+    from db import get_db_connection
+    from models.dashboard_model import DashboardQueries
+
+    tenant_a, _tenant_b = dash_tenants
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        sale_id = _seed_sale(
+            cur, tenant_a["id"], "DA-RP", 100, "Confirmed", unit_cost=40, price=100, qty=1
+        )
+        today = date.today().isoformat()
+        cur.execute(
+            """
+            INSERT INTO payments (tenant_id, sale_id, payment_date, amount, payment_mode)
+            VALUES (%s, %s, %s, 25, 'Cash')
+            """,
+            (tenant_a["id"], sale_id, today),
+        )
+        cur.execute(
+            """
+            INSERT INTO pos_sales
+            (tenant_id, bill_no, session_id, sale_date, subtotal, discount_amount,
+             gst_amount, total_amount, payment_mode, paid_amount)
+            VALUES (%s, %s, 1, %s, 50, 0, 0, 50, 'UPI', 50)
+            """,
+            (tenant_a["id"], "POS-DA-RP", today),
+        )
+        pos_id = cur.lastrowid
+        cur.execute(
+            """
+            INSERT INTO pos_payments (tenant_id, pos_sale_id, payment_mode, amount)
+            VALUES (%s, %s, 'UPI', 50)
+            """,
+            (tenant_a["id"], pos_id),
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+    ctx = _flask_ctx(tenant_a["id"])
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            rows = DashboardQueries(cur).recent_payments()
+            sources = {r["source"] for r in rows}
+            assert "Sale" in sources
+            assert "POS" in sources
+            pos_row = next(r for r in rows if r["source"] == "POS")
+            assert pos_row["payment_mode"] == "UPI"
+            assert pos_row["invoice_no"] == "POS-DA-RP"
         finally:
             cur.close()
             conn.close()

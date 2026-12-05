@@ -319,8 +319,8 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
             cur.execute(
                 """
                 INSERT INTO pos_sale_items
-                (tenant_id, pos_sale_id, product_id, item_type, name, qty, price, tax_rate, line_total, line_gst, unit_cost)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (tenant_id, pos_sale_id, product_id, item_type, name, qty, price, tax_rate, line_total, line_gst, unit_cost, unit_cost_origin)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     tid(),
@@ -334,6 +334,7 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
                     item["line_total"],
                     item["line_gst"],
                     item.get("unit_cost") if item.get("item_type") == "product" else None,
+                    "captured" if item.get("item_type") == "product" else None,
                 ),
             )
             if item["item_type"] == "product" and item["product_id"]:

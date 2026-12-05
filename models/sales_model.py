@@ -218,9 +218,10 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
                     qty,
                     price,
                     line_total,
-                    unit_cost
+                    unit_cost,
+                    unit_cost_origin
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'captured')
             """, (
                 tid(),
                 sale_id,
@@ -580,9 +581,10 @@ def update_sale(sale_id, customer_id, discount, items):
                     qty,
                     price,
                     line_total,
-                    unit_cost
+                    unit_cost,
+                    unit_cost_origin
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'captured')
             """, (
                 tid(),
                 sale_id,
