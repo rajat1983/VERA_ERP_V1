@@ -60,10 +60,10 @@ def _sale_filters(search, from_date, to_date, created_by):
     like = f"%{search or ''}%"
     params = [tid(), like, like, like, like]
     if from_date:
-        where.append("DATE(s.sale_date) >= %s")
+        where.append("s.sale_date >= %s")
         params.append(from_date)
     if to_date:
-        where.append("DATE(s.sale_date) <= %s")
+        where.append("s.sale_date <= %s")
         params.append(to_date)
     if created_by:
         where.append("s.created_by = %s")
@@ -83,7 +83,7 @@ def get_all_sales(search, limit, offset, from_date=None, to_date=None, created_b
                s.created_by, {_sale_user_label()} AS generated_by
         FROM sales s
         JOIN customers c ON s.customer_id = c.id AND c.tenant_id = s.tenant_id
-        LEFT JOIN users u ON u.id = s.created_by
+        LEFT JOIN users u ON u.id = s.created_by AND u.tenant_id = s.tenant_id
         WHERE {where}
         ORDER BY s.id DESC
         LIMIT %s OFFSET %s
@@ -657,7 +657,7 @@ def get_sale_count(search, from_date=None, to_date=None, created_by=None):
         SELECT COUNT(*) AS total
         FROM sales s
         JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
-        LEFT JOIN users u ON u.id = s.created_by
+        LEFT JOIN users u ON u.id = s.created_by AND u.tenant_id = s.tenant_id
         WHERE {where}
         """,
         params,
@@ -847,12 +847,12 @@ def get_sales_summary(from_date=None, to_date=None, created_by=None, search=""):
             f"""
             SELECT
                 COUNT(CASE WHEN s.sale_status = 'Confirmed' THEN 1 END) AS total_sales,
-                COUNT(CASE WHEN s.sale_status = 'Confirmed' AND DATE(s.sale_date) = CURDATE() THEN 1 END) AS today_sales,
+                COUNT(CASE WHEN s.sale_status = 'Confirmed' AND s.sale_date = CURDATE() THEN 1 END) AS today_sales,
                 COALESCE(SUM(CASE WHEN s.sale_status = 'Confirmed' THEN s.total_amount ELSE 0 END), 0) AS total_revenue,
                 COUNT(CASE WHEN s.sale_status = 'Cancelled' THEN 1 END) AS cancelled_sales
             FROM sales s
             JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
-            LEFT JOIN users u ON u.id = s.created_by
+            LEFT JOIN users u ON u.id = s.created_by AND u.tenant_id = s.tenant_id
             WHERE {where}
             """,
             params,
