@@ -6,7 +6,7 @@
 <div class="page-header">
   <div>
     <h1>Payments</h1>
-    <p>Record receipts against confirmed sales invoices. Paid amount cannot exceed the invoice total.</p>
+    <p>Record receipts against confirmed sales invoices. Paid invoices and POS bills appear under Recent receipts. Paid amount cannot exceed the invoice total.</p>
   </div>
 </div>
 
@@ -72,21 +72,46 @@
           <th class="text-end">Amount</th>
           <th>Mode</th>
           <th>Reference</th>
+          <th>Status</th>
         </tr>
       </thead>
       <tbody>
         {% for p in payments %}
         <tr>
           <td>{{ p.payment_date }}</td>
-          <td>{{ p.invoice_no }}</td>
+          <td>
+            {% if p.source == 'POS' %}
+              <span class="badge text-bg-info">POS</span>
+              {% if plan_allows('pos') and p.pos_sale_id %}
+              <a href="{{ url_for('sales.pos_sale_view', pos_id=p.pos_sale_id) }}">{{ p.invoice_no }}</a>
+              {% else %}
+              {{ p.invoice_no }}
+              {% endif %}
+            {% else %}
+              {% if can('view', 'sales') and p.sale_id %}
+              <a href="{{ url_for('sales.sale_view', sale_id=p.sale_id) }}">{{ p.invoice_no }}</a>
+              {% else %}
+              {{ p.invoice_no }}
+              {% endif %}
+            {% endif %}
+          </td>
           <td>{{ p.customer_name }}</td>
           <td class="text-end">₹ {{ "%.2f"|format(p.amount) }}</td>
           <td>{{ p.payment_mode }}</td>
           <td>{{ p.reference_no }}</td>
+          <td>
+            {% if (p.payment_status or '')|lower == 'paid' %}
+            <span class="badge text-bg-success">Paid</span>
+            {% elif (p.payment_status or '')|lower == 'partial' %}
+            <span class="badge text-bg-warning">Partial</span>
+            {% else %}
+            {{ p.payment_status or '—' }}
+            {% endif %}
+          </td>
         </tr>
         {% else %}
         <tr>
-          <td colspan="6"><div class="empty-state">No payments recorded yet.</div></td>
+          <td colspan="7"><div class="empty-state">No payments recorded yet.</div></td>
         </tr>
         {% endfor %}
       </tbody>

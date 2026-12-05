@@ -67,23 +67,123 @@ def get_payments(sale_id=None):
             """,
             (sale_id, tid()),
         )
-    else:
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+        return rows
+    return get_recent_receipts()
+
+
+def get_recent_receipts(limit=200):
+    """Ledger receipts, fully paid invoices with no payment row, and POS receipts."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
         cur.execute(
             """
-            SELECT p.*, s.invoice_no, c.name AS customer_name
-            FROM payments p
-            JOIN sales s ON s.id = p.sale_id
-            JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
-            WHERE s.tenant_id=%s
-            ORDER BY p.id DESC
-            LIMIT 200
+            SELECT payment_date, amount, payment_mode, reference_no, invoice_no,
+                   sale_id, pos_sale_id, customer_name, source, payment_status
+            FROM (
+                SELECT
+                    p.payment_date AS payment_date,
+                    p.id AS sort_id,
+                    p.amount AS amount,
+                    CONVERT(p.payment_mode USING utf8mb4) COLLATE utf8mb4_unicode_ci AS payment_mode,
+                    CONVERT(IFNULL(p.reference_no, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci AS reference_no,
+                    CONVERT(s.invoice_no USING utf8mb4) COLLATE utf8mb4_unicode_ci AS invoice_no,
+                    s.id AS sale_id,
+                    CAST(NULL AS SIGNED) AS pos_sale_id,
+                    CONVERT(c.name USING utf8mb4) COLLATE utf8mb4_unicode_ci AS customer_name,
+                    CONVERT('Sale' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source,
+                    CONVERT(IFNULL(s.payment_status, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci AS payment_status
+                FROM payments p
+                INNER JOIN sales s ON s.id = p.sale_id AND s.tenant_id = p.tenant_id
+                INNER JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
+                WHERE p.tenant_id=%s
+                  AND IFNULL(s.sale_status, 'Confirmed') <> 'Cancelled'
+                UNION ALL
+                SELECT
+                    DATE(s.sale_date),
+                    s.id,
+                    IFNULL(s.paid_amount, s.total_amount),
+                    CONVERT('Completed' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT('Payment completed' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT(s.invoice_no USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    s.id,
+                    CAST(NULL AS SIGNED),
+                    CONVERT(c.name USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT('Sale' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT(IFNULL(s.payment_status, 'Paid') USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                FROM sales s
+                INNER JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
+                WHERE s.tenant_id=%s
+                  AND IFNULL(s.sale_status, 'Confirmed') <> 'Cancelled'
+                  AND s.total_amount > 0
+                  AND (
+                    LOWER(IFNULL(s.payment_status, '')) = 'paid'
+                    OR IFNULL(s.paid_amount, 0) >= s.total_amount - 0.01
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM payments p
+                    WHERE p.sale_id = s.id AND p.tenant_id = s.tenant_id
+                  )
+                UNION ALL
+                SELECT
+                    DATE(pp.created_at),
+                    pp.id,
+                    pp.amount,
+                    CONVERT(pp.payment_mode USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT('' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT(ps.bill_no USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CAST(NULL AS SIGNED),
+                    ps.id,
+                    CONVERT(IFNULL(c.name, 'Walk-in') USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT('POS' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT(IFNULL(ps.payment_status, 'Paid') USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                FROM pos_payments pp
+                INNER JOIN pos_sales ps
+                    ON ps.id = pp.pos_sale_id AND ps.tenant_id = pp.tenant_id
+                LEFT JOIN customers c
+                    ON c.id = ps.customer_id AND c.tenant_id = ps.tenant_id
+                WHERE pp.tenant_id=%s
+                  AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
+                UNION ALL
+                SELECT
+                    DATE(ps.sale_date),
+                    ps.id,
+                    IFNULL(ps.paid_amount, ps.total_amount),
+                    CONVERT(IFNULL(ps.payment_mode, 'Completed') USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT('Payment completed' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT(ps.bill_no USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CAST(NULL AS SIGNED),
+                    ps.id,
+                    CONVERT(IFNULL(c.name, 'Walk-in') USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT('POS' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                    CONVERT(IFNULL(ps.payment_status, 'Paid') USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                FROM pos_sales ps
+                LEFT JOIN customers c
+                    ON c.id = ps.customer_id AND c.tenant_id = ps.tenant_id
+                WHERE ps.tenant_id=%s
+                  AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
+                  AND ps.total_amount > 0
+                  AND (
+                    LOWER(IFNULL(ps.payment_status, '')) = 'paid'
+                    OR IFNULL(ps.paid_amount, 0) >= ps.total_amount - 0.01
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pos_payments pp
+                    WHERE pp.pos_sale_id = ps.id AND pp.tenant_id = ps.tenant_id
+                  )
+            ) x
+            ORDER BY payment_date DESC, sort_id DESC
+            LIMIT %s
             """,
-            (tid(),),
+            (tid(), tid(), tid(), tid(), int(limit)),
         )
-    rows = cur.fetchall()
-    cur.close()
-    conn.close()
-    return rows
+        return cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
 
 
 def get_unpaid_sales():

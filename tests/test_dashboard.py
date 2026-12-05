@@ -661,6 +661,90 @@ def test_recent_payments_include_pos(dash_tenants):
         ctx.pop()
 
 
+def test_paid_invoice_without_ledger_is_collection_and_receipt(dash_tenants):
+    from db import get_db_connection
+    from models import payment_model
+    from models.dashboard_model import DashboardQueries
+
+    tenant_a, tenant_b = dash_tenants
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        sale_id = _seed_sale(
+            cur, tenant_a["id"], "DA-PAID", 120, "Confirmed", unit_cost=40, price=120, qty=1
+        )
+        cur.execute(
+            "UPDATE sales SET paid_amount=120, payment_status='Paid' WHERE id=%s",
+            (sale_id,),
+        )
+        other = _seed_sale(
+            cur, tenant_b["id"], "DB-PAID", 999, "Confirmed", unit_cost=1, price=999, qty=1
+        )
+        cur.execute(
+            "UPDATE sales SET paid_amount=999, payment_status='Paid' WHERE id=%s",
+            (other,),
+        )
+        ledger = _seed_sale(
+            cur, tenant_a["id"], "DA-LED", 80, "Confirmed", unit_cost=10, price=80, qty=1
+        )
+        today = date.today().isoformat()
+        cur.execute(
+            "UPDATE sales SET paid_amount=80, payment_status='Paid' WHERE id=%s",
+            (ledger,),
+        )
+        cur.execute(
+            """
+            INSERT INTO payments (tenant_id, sale_id, payment_date, amount, payment_mode)
+            VALUES (%s, %s, %s, 80, 'Cash')
+            """,
+            (tenant_a["id"], ledger, today),
+        )
+        cur.execute(
+            """
+            INSERT INTO pos_sales
+            (tenant_id, bill_no, session_id, sale_date, subtotal, discount_amount,
+             gst_amount, total_amount, payment_mode, paid_amount)
+            VALUES (%s, %s, 1, %s, 45, 0, 0, 45, 'Cash', 45)
+            """,
+            (tenant_a["id"], "POS-DA-PAID", today),
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+    ctx = _flask_ctx(tenant_a["id"])
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            q = DashboardQueries(cur)
+            today = date.today().isoformat()
+            assert q.collections(today, today) == 245.0
+            by_date = {row["date"]: row["total"] for row in q.collections_by_date(today, today)}
+            assert by_date[today] == 245.0
+            recent = q.recent_payments()
+            invoices = {row["invoice_no"] for row in recent}
+            assert "DA-PAID" in invoices
+            assert "DA-LED" in invoices
+            assert "POS-DA-PAID" in invoices
+            assert "DB-PAID" not in invoices
+            assert sum(row["amount"] for row in recent if row["invoice_no"] == "DA-LED") == 80.0
+        finally:
+            cur.close()
+            conn.close()
+        receipts = payment_model.get_recent_receipts()
+        numbers = {row["invoice_no"] for row in receipts}
+        assert "DA-PAID" in numbers
+        assert "POS-DA-PAID" in numbers
+        assert "DB-PAID" not in numbers
+        paid_row = next(row for row in receipts if row["invoice_no"] == "DA-PAID")
+        assert (paid_row.get("payment_status") or "").lower() == "paid"
+        assert float(paid_row["amount"]) == 120.0
+    finally:
+        ctx.pop()
+
+
 def test_update_sale_keeps_captured_cost_after_product_cost_change(dash_tenants):
     from db import get_db_connection
     from models.dashboard_model import DashboardQueries

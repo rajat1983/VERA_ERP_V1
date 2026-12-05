@@ -30,39 +30,41 @@
 <nav class="app-nav" aria-label="Main">
   <div class="nav-section">Overview</div>
   {{ nav_item('/dashboard', 'Dashboard', 'bi-grid-1x2', path.startswith('/dashboard')) }}
-  <div class="nav-section">Masters</div>
+  <div class="nav-section">Sales</div>
+  {% if plan_allows('pos') %}
+  {{ nav_item('/pos', 'Point Of Sale', 'bi-shop', path.startswith('/pos')) }}
+  {% endif %}
+  {{ nav_item('/sales', 'Sales', 'bi-receipt', path.startswith('/sales')) }}
   {{ nav_item('/customers', 'Customers', 'bi-people', path.startswith('/customers')) }}
+  <div class="nav-section">Purchases</div>
+  {{ nav_item('/purchases', 'Purchases', 'bi-bag', path.startswith('/purchases')) }}
   {{ nav_item('/vendors', 'Vendors', 'bi-truck', path.startswith('/vendors')) }}
+  <div class="nav-section">Inventory</div>
   {{ nav_item('/products', 'Products', 'bi-box-seam', path.startswith('/products') and not path.startswith('/products/masters')) }}
   {{ nav_item('/products/masters', 'Product masters', 'bi-tags', path.startswith('/products/masters')) }}
   {% if plan_allows('services') %}
   {{ nav_item('/services', 'Services', 'bi-briefcase', path.startswith('/services')) }}
   {% endif %}
-  {{ nav_item('/list', 'Employees', 'bi-person-badge', path == '/list' or path.startswith('/edit/') or path in ['/add', '/create']) }}
-  <div class="nav-section">Transactions</div>
-  {{ nav_item('/sales', 'Sales', 'bi-receipt', path.startswith('/sales')) }}
-  {% if plan_allows('pos') %}
-  {{ nav_item('/pos', 'Point Of Sale', 'bi-shop', path.startswith('/pos')) }}
-  {% endif %}
-  {{ nav_item('/purchases', 'Purchases', 'bi-bag', path.startswith('/purchases')) }}
-  {% if plan_allows('production') %}
-  {{ nav_item('/production', 'Production', 'bi-gear', path.startswith('/production')) }}
-  {% endif %}
-  {{ nav_item('/payments', 'Payments', 'bi-cash-stack', path.startswith('/payments')) }}
-  <div class="nav-section">Inventory</div>
   {{ nav_item('/stock', 'Stock', 'bi-boxes', path == '/stock') }}
   {{ nav_item('/stock/low', 'Low stock', 'bi-exclamation-triangle', path.startswith('/stock/low')) }}
   {% if can('adjust') %}
   {{ nav_item('/stock/adjust', 'Adjustments', 'bi-sliders', path.startswith('/stock/adjust')) }}
   {% endif %}
   {{ nav_item('/stock-movements', 'Movements', 'bi-arrow-left-right', path.startswith('/stock-movements')) }}
+  {% if plan_allows('production') %}
+  {{ nav_item('/production', 'Production', 'bi-gear', path.startswith('/production')) }}
+  {% endif %}
+  <div class="nav-section">Finance</div>
+  {{ nav_item('/payments', 'Payments', 'bi-cash-stack', path.startswith('/payments')) }}
+  <div class="nav-section">People</div>
+  {{ nav_item('/list', 'Employees', 'bi-person-badge', path == '/list' or path.startswith('/edit/') or path in ['/add', '/create']) }}
   <div class="nav-section">Insights</div>
   {{ nav_item('/reports', 'Reports', 'bi-graph-up', path.startswith('/reports')) }}
   {% if can('admin') %}
   <div class="nav-section">Administration</div>
-  {{ nav_item('/billing', 'Billing', 'bi-credit-card', path.startswith('/billing')) }}
   {{ nav_item('/settings', 'Company', 'bi-building', path.startswith('/settings')) }}
   {{ nav_item('/users', 'Users', 'bi-person-lock', path.startswith('/users')) }}
+  {{ nav_item('/billing', 'Billing', 'bi-credit-card', path.startswith('/billing')) }}
   {{ nav_item('/admin', 'Admin', 'bi-shield', path.startswith('/admin')) }}
   {% endif %}
 </nav>

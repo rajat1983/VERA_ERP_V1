@@ -195,6 +195,46 @@ class DashboardQueries:
             (self.tid, start, end),
         )
         total += _f(self.cur.fetchone()["total"])
+        self._exec(
+            """
+            SELECT IFNULL(SUM(s.paid_amount), 0) AS total
+            FROM sales s
+            WHERE s.tenant_id=%s
+              AND DATE(s.sale_date) >= %s AND DATE(s.sale_date) <= %s
+              AND IFNULL(s.sale_status, 'Confirmed') <> 'Cancelled'
+              AND s.total_amount > 0
+              AND (
+                LOWER(IFNULL(s.payment_status, '')) = 'paid'
+                OR IFNULL(s.paid_amount, 0) >= s.total_amount - 0.01
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM payments p
+                WHERE p.sale_id = s.id AND p.tenant_id = s.tenant_id
+              )
+            """,
+            (self.tid, start, end),
+        )
+        total += _f(self.cur.fetchone()["total"])
+        self._exec(
+            """
+            SELECT IFNULL(SUM(ps.paid_amount), 0) AS total
+            FROM pos_sales ps
+            WHERE ps.tenant_id=%s
+              AND DATE(ps.sale_date) >= %s AND DATE(ps.sale_date) <= %s
+              AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
+              AND ps.total_amount > 0
+              AND (
+                LOWER(IFNULL(ps.payment_status, '')) = 'paid'
+                OR IFNULL(ps.paid_amount, 0) >= ps.total_amount - 0.01
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM pos_payments pp
+                WHERE pp.pos_sale_id = ps.id AND pp.tenant_id = ps.tenant_id
+              )
+            """,
+            (self.tid, start, end),
+        )
+        total += _f(self.cur.fetchone()["total"])
         return total
 
     def cancelled_document_totals(self, start, end):
@@ -339,11 +379,43 @@ class DashboardQueries:
                   AND DATE(pp.created_at) >= %s AND DATE(pp.created_at) <= %s
                   AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
                 GROUP BY DATE(pp.created_at)
+                UNION ALL
+                SELECT DATE(s.sale_date) AS date, SUM(IFNULL(s.paid_amount, 0)) AS total
+                FROM sales s
+                WHERE s.tenant_id=%s
+                  AND DATE(s.sale_date) >= %s AND DATE(s.sale_date) <= %s
+                  AND IFNULL(s.sale_status, 'Confirmed') <> 'Cancelled'
+                  AND s.total_amount > 0
+                  AND (
+                    LOWER(IFNULL(s.payment_status, '')) = 'paid'
+                    OR IFNULL(s.paid_amount, 0) >= s.total_amount - 0.01
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM payments p
+                    WHERE p.sale_id = s.id AND p.tenant_id = s.tenant_id
+                  )
+                GROUP BY DATE(s.sale_date)
+                UNION ALL
+                SELECT DATE(ps.sale_date) AS date, SUM(IFNULL(ps.paid_amount, 0)) AS total
+                FROM pos_sales ps
+                WHERE ps.tenant_id=%s
+                  AND DATE(ps.sale_date) >= %s AND DATE(ps.sale_date) <= %s
+                  AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
+                  AND ps.total_amount > 0
+                  AND (
+                    LOWER(IFNULL(ps.payment_status, '')) = 'paid'
+                    OR IFNULL(ps.paid_amount, 0) >= ps.total_amount - 0.01
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pos_payments pp
+                    WHERE pp.pos_sale_id = ps.id AND pp.tenant_id = ps.tenant_id
+                  )
+                GROUP BY DATE(ps.sale_date)
             ) x
             GROUP BY date
             ORDER BY date ASC
             """,
-            (self.tid, start, end, self.tid, start, end),
+            (self.tid, start, end, self.tid, start, end, self.tid, start, end, self.tid, start, end),
         )
         return [{"date": str(r["date"]), "total": _f(r["total"])} for r in self.cur.fetchall()]
 
@@ -617,11 +689,62 @@ class DashboardQueries:
                     ON c.id = ps.customer_id AND c.tenant_id = ps.tenant_id
                 WHERE pp.tenant_id=%s
                   AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
+                UNION ALL
+                SELECT
+                    DATE(s.sale_date) AS payment_date,
+                    s.id AS sort_id,
+                    IFNULL(s.paid_amount, s.total_amount) AS amount,
+                    CONVERT('Completed' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS payment_mode,
+                    CONVERT('Payment completed' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS reference_no,
+                    CONVERT(s.invoice_no USING utf8mb4) COLLATE utf8mb4_unicode_ci AS invoice_no,
+                    s.id AS sale_id,
+                    CAST(NULL AS SIGNED) AS pos_sale_id,
+                    CONVERT(c.name USING utf8mb4) COLLATE utf8mb4_unicode_ci AS customer_name,
+                    CONVERT('Sale' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source
+                FROM sales s
+                INNER JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
+                WHERE s.tenant_id=%s
+                  AND IFNULL(s.sale_status, 'Confirmed') <> 'Cancelled'
+                  AND s.total_amount > 0
+                  AND (
+                    LOWER(IFNULL(s.payment_status, '')) = 'paid'
+                    OR IFNULL(s.paid_amount, 0) >= s.total_amount - 0.01
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM payments p
+                    WHERE p.sale_id = s.id AND p.tenant_id = s.tenant_id
+                  )
+                UNION ALL
+                SELECT
+                    DATE(ps.sale_date) AS payment_date,
+                    ps.id AS sort_id,
+                    IFNULL(ps.paid_amount, ps.total_amount) AS amount,
+                    CONVERT(IFNULL(ps.payment_mode, 'Completed') USING utf8mb4) COLLATE utf8mb4_unicode_ci AS payment_mode,
+                    CONVERT('Payment completed' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS reference_no,
+                    CONVERT(ps.bill_no USING utf8mb4) COLLATE utf8mb4_unicode_ci AS invoice_no,
+                    CAST(NULL AS SIGNED) AS sale_id,
+                    ps.id AS pos_sale_id,
+                    CONVERT(IFNULL(c.name, 'Walk-in') USING utf8mb4) COLLATE utf8mb4_unicode_ci AS customer_name,
+                    CONVERT('POS' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source
+                FROM pos_sales ps
+                LEFT JOIN customers c
+                    ON c.id = ps.customer_id AND c.tenant_id = ps.tenant_id
+                WHERE ps.tenant_id=%s
+                  AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
+                  AND ps.total_amount > 0
+                  AND (
+                    LOWER(IFNULL(ps.payment_status, '')) = 'paid'
+                    OR IFNULL(ps.paid_amount, 0) >= ps.total_amount - 0.01
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM pos_payments pp
+                    WHERE pp.pos_sale_id = ps.id AND pp.tenant_id = ps.tenant_id
+                  )
             ) x
             ORDER BY payment_date DESC, sort_id DESC
             LIMIT %s
             """,
-            (self.tid, self.tid, limit),
+            (self.tid, self.tid, self.tid, self.tid, limit),
         )
         return [
             {
