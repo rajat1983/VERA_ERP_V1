@@ -1,471 +1,90 @@
-// =======================================================
-// VERA ERP - Product Module
-// product.js
-// =======================================================
-
-
-// -------------------------------------------------------
-// Global Variables
-// -------------------------------------------------------
-
-let input = null;
-let hidden = null;
-let listBox = null;
-
-let costPrice = null;
-let sellingPrice = null;
-
-let imageInput = null;
-let saveButton = null;
-let continueButton = null;
-
-let form = null;
-
-
-// =======================================================
-// Page Initialization
-// =======================================================
-
 document.addEventListener("DOMContentLoaded", function () {
+    const form = document.getElementById("productForm");
+    if (!form || form.getAttribute("data-vera-product-add") !== "1") {
+        return;
+    }
 
-    initializeProductModule();
-
-});
-
-
-// =======================================================
-// Initialize Product Module
-// =======================================================
-
-function initializeProductModule() {
-
-    //console.log("Initializing Product Module...");
-    
-    // ---------------------------------------------
-    // Form
-    // ---------------------------------------------
-
-    form = document.getElementById("productForm") || document.querySelector("form.needs-validation");
-
-    // ---------------------------------------------
-    // Vendor
-    // ---------------------------------------------
-
-    input = document.getElementById("vendor_input");
-    hidden = document.getElementById("vendor_id");
-    listBox = document.getElementById("vendor_suggestions");
-
-    // ---------------------------------------------
-    // Pricing
-    // ---------------------------------------------
-
-    costPrice = document.getElementById("cost_price");
-    sellingPrice = document.getElementById("selling_price");
-
-    // ---------------------------------------------
-    // Image
-    // ---------------------------------------------
-
-    imageInput = document.getElementById("image");
-
-    // ---------------------------------------------
-    // Buttons
-    // ---------------------------------------------
-
-    saveButton = document.getElementById("btnSaveProduct");
-    continueButton = document.getElementById("btnContinueSave");
-
-    registerEvents();
-
-}
-// =======================================================
-// Register Events
-// =======================================================
-
-function registerEvents() {
-
-    // ---------------------------
-    // Image Preview
-    // ---------------------------
+    const imageInput = document.getElementById("image");
+    const saveButton = document.getElementById("btnSaveProduct");
+    const continueButton = document.getElementById("btnContinueSave");
+    const alertBox = document.getElementById("productFormAlert");
 
     if (imageInput) {
-
         imageInput.addEventListener("change", function () {
-
             previewProductImage(this);
-
         });
-
     }
 
-    // ---------------------------
-    // Profit Calculator
-    // ---------------------------
-
-    if (costPrice) {
-
-        costPrice.addEventListener("input", calculateMargin);
-
+    function lookupOk(hiddenId, searchId, errorId) {
+        const hidden = document.getElementById(hiddenId);
+        const search = document.getElementById(searchId);
+        const error = document.getElementById(errorId);
+        const ok = !!(hidden && hidden.value.trim());
+        if (search) {
+            search.classList.toggle("is-invalid", !ok);
+        }
+        if (error) {
+            error.hidden = ok;
+        }
+        return ok;
     }
 
-    if (sellingPrice) {
-
-        sellingPrice.addEventListener("input", calculateMargin);
-
+    function validateLookups() {
+        const categoryOk = lookupOk("category", "category_search", "category_error");
+        const typeOk = lookupOk("product_type", "type_search", "type_error");
+        const unitOk = lookupOk("unit", "unit_search", "unit_error");
+        return categoryOk && typeOk && unitOk;
     }
 
-    // ---------------------------
-    // Save Product
-    // ---------------------------
-
-    if (saveButton) {
-
-        saveButton.addEventListener("click", function () {
-            const action = document.getElementById("product_action");
-            if (action) {
-                action.value = "create";
+    function setBusy(busy) {
+        form.dataset.submitting = busy ? "1" : "0";
+        [saveButton, continueButton].forEach(function (btn) {
+            if (!btn) {
+                return;
             }
-            validateSellingPrice();
+            btn.disabled = busy;
+            btn.setAttribute("aria-busy", busy ? "true" : "false");
         });
-
     }
 
-    if (continueButton) {
-
-        continueButton.addEventListener("click", function () {
-            const action = document.getElementById("product_action");
-            if (action) {
-                action.value = "another";
+    form.addEventListener("submit", function (event) {
+        if (form.dataset.submitting === "1") {
+            event.preventDefault();
+            return;
+        }
+        form.classList.add("was-validated");
+        const lookupsOk = validateLookups();
+        if (!form.checkValidity() || !lookupsOk) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (alertBox) {
+                alertBox.classList.remove("d-none");
+                alertBox.textContent = "Please complete the required fields highlighted below.";
             }
-            validateSellingPrice();
-        });
-
-    }
-
-   
-
-     // Vendor Search
-    const vendorInput = document.getElementById("vendor_input");
-
-    if (vendorInput) {
-        vendorInput.addEventListener("keyup", searchVendor);
-    }
-
-    // ---------------------------
-    // Form Validation
-    // ---------------------------
-
-    if (form) {
-
-        form.addEventListener("submit", validateVendorSelection);
-
-    }
-
-    // ---------------------------
-    // Initial Profit Calculation
-    // ---------------------------
-
-    if (costPrice && sellingPrice) {
-
-        calculateMargin();
-
-    }
-
-}
-// =======================================================
-// Product Image Preview
-// =======================================================
+            const firstInvalid = form.querySelector(".is-invalid, :invalid");
+            if (firstInvalid && firstInvalid.focus) {
+                firstInvalid.focus();
+            }
+            return;
+        }
+        setBusy(true);
+    });
+});
 
 function previewProductImage(fileInput) {
-
     if (!fileInput.files || !fileInput.files[0]) {
-
         return;
-
     }
-
     const reader = new FileReader();
-
     reader.onload = function (e) {
-
         const preview = document.getElementById("previewImage");
-
         if (!preview) {
-
             return;
-
         }
-
-        preview.innerHTML = `
-
-            <img
-                src="${e.target.result}"
-                class="img-thumbnail"
-                style="width:180px;
-                       height:180px;
-                       object-fit:cover;">
-
-        `;
-
+        preview.innerHTML =
+            '<img src="' +
+            e.target.result +
+            '" class="img-thumbnail" alt="Product image preview" style="width:180px;height:180px;object-fit:cover;">';
     };
-
     reader.readAsDataURL(fileInput.files[0]);
-
-}
-
-
-// =======================================================
-// Profit Calculator
-// =======================================================
-
-function calculateMargin() {
-
-    if (!costPrice || !sellingPrice) {
-
-        return;
-
-    }
-
-    const cost = parseFloat(costPrice.value) || 0;
-
-    const selling = parseFloat(sellingPrice.value) || 0;
-
-    const profit = selling - cost;
-
-    let margin = 0;
-
-    if (cost > 0) {
-
-        margin = (profit / cost) * 100;
-
-    }
-
-    const marginBox = document.getElementById("profit_margin");
-
-    if (!marginBox) {
-
-        return;
-
-    }
-
-    marginBox.value =
-        "₹ " +
-        profit.toFixed(2) +
-        " (" +
-        margin.toFixed(2) +
-        "%)";
-
-}
-
-
-// =======================================================
-// Selling Price Validation
-// =======================================================
-
-function validateSellingPrice() {
-
-    const categoryField = document.getElementById("category");
-    if (categoryField && !categoryField.value.trim()) {
-        alert("Please select a Category.");
-        return;
-    }
-
-    const unitField = document.getElementById("unit");
-    if (unitField && !unitField.value.trim()) {
-        alert("Please select a Unit.");
-        return;
-    }
-
-    if (form) {
-        form.requestSubmit();
-    }
-
-}
-
-
-// =======================================================
-// Final Submit
-// =======================================================
-
-// function submitProduct() {
-
-//     const submitButton =
-//         document.getElementById("realSubmit");
-
-//     if (!submitButton) {
-
-//         return;
-
-//     }
-
-//     submitButton.click();
-
-// }
-// =======================================================
-// Vendor Search
-// =======================================================
-
-async function searchVendor() {
-
-    const input = document.getElementById("vendor_input");
-    const list = document.getElementById("vendor_suggestions");
-
-    const q = input.value.trim();
-
-    list.innerHTML = "";
-
-    if (q.length < 2) {
-        return;
-    }
-
-    const response = await fetch(
-        `/api/vendors/search?q=${encodeURIComponent(q)}`
-    );
-
-    const vendors = await response.json();
-
-    if (!vendors.length) {
-
-        list.innerHTML = `
-            <button
-                type="button"
-                class="list-group-item list-group-item-action text-danger">
-                No Vendor Found
-            </button>
-        `;
-
-        return;
-    }
-
-    vendors.forEach(v => {
-
-        const btn = document.createElement("button");
-
-        btn.type = "button";
-
-        btn.className =
-            "list-group-item list-group-item-action";
-
-        btn.innerHTML = `
-            <strong>${v.vendor_code}</strong><br>
-            <small>${v.name}</small>
-        `;
-
-        btn.onclick = function () {
-
-            input.value = `${v.vendor_code} - ${v.name}`;
-
-            document.getElementById("vendor_id").value = v.id;
-
-            list.innerHTML = "";
-
-        };
-
-        list.appendChild(btn);
-
-    });
-
-}
-
-
-
-// =======================================================
-// Add Vendor Option
-// =======================================================
-
-function showAddVendorOption(name) {
-
-    const btn = document.createElement("button");
-
-    btn.type = "button";
-
-    btn.className =
-        "list-group-item list-group-item-action text-success";
-
-    btn.innerHTML = `
-        <i class="bi bi-plus-circle"></i>
-        Add "${name}"
-    `;
-
-    btn.addEventListener("click", function () {
-
-        createVendor(name);
-
-    });
-
-    listBox.appendChild(btn);
-
-}
-
-
-
-// =======================================================
-// Create Vendor
-// =======================================================
-
-async function createVendor(name) {
-
-    if (!confirm(`Create Vendor "${name}" ?`)) {
-
-        return;
-
-    }
-
-    try {
-
-        const response = await fetch("/api/vendors/add", {
-
-            method: "POST",
-
-            headers: {
-
-                "Content-Type": "application/json"
-
-            },
-
-            body: JSON.stringify({
-
-                name: name
-
-            })
-
-        });
-
-        const vendor = await response.json();
-
-        input.value = vendor.name;
-
-        hidden.value = vendor.id;
-
-        listBox.innerHTML = "";
-
-    }
-
-    catch (error) {
-
-        console.error(error);
-
-        alert("Unable to create vendor.");
-
-    }
-
-}
-
-
-
-// =======================================================
-// Vendor Validation
-// =======================================================
-
-function validateVendorSelection(event) {
-    if (event.target && event.target.id === "bulkUploadForm") {
-        return true;
-    }
-    const vendorTyped = input && input.value.trim();
-    if (vendorTyped && hidden && hidden.value.trim() === "") {
-        event.preventDefault();
-        alert("Please select a Vendor from the list, or leave Vendor blank.");
-        return false;
-    }
-    return true;
 }

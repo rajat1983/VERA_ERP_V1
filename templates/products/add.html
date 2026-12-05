@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import csrf_input %}
+{% set f = form or {} %}
 {% block title %}Add product — VERA ERP{% endblock %}
 {% block page_title %}Products{% endblock %}
 {% block content %}
@@ -8,7 +9,7 @@
 <div class="page-header">
   <div>
     <h1>Create Product</h1>
-    <p>Stock, price, HSN and GST rate used on sales and purchases.</p>
+    <p>Enter product master details here. Purchase price and GST are recorded when you add a purchase bill.</p>
   </div>
   <span class="badge text-bg-light border">Code {{ product_code }}</span>
 </div>
@@ -40,13 +41,16 @@
 <form id="productForm" method="POST"
       enctype="multipart/form-data"
       class="needs-validation"
-      novalidate>
+      novalidate
+      data-vera-product-add="1">
 {{ csrf_input() }}
-<input type="hidden" name="action" id="product_action" value="create">
 
 <div class="page-card">
 
     <div class="card-body">
+        <div id="productFormAlert" class="alert alert-danger{% if not get_flashed_messages(category_filter=['danger']) %} d-none{% endif %}" role="alert">
+            Please complete the required fields highlighted below.
+        </div>
 
         <div class="row">
 
@@ -65,6 +69,7 @@
                             <div class="mt-2">No Product Image</div>
                         </div>
 
+                        <label class="form-label visually-hidden" for="image">Product image</label>
                         <input type="file" id="image" name="image" class="form-control" accept=".jpg,.jpeg,.png,.webp">
                         <small class="text-muted">JPG / PNG / WEBP — drag &amp; drop or browse</small>
 
@@ -87,51 +92,56 @@
                         <div class="row">
 
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Name <span class="text-danger">*</span></label>
-                                <input type="text" name="name" class="form-control" required>
+                                <label class="form-label" for="product_name">Name <span class="text-danger">*</span></label>
+                                <input type="text" id="product_name" name="name" class="form-control" value="{{ f.name or '' }}" required>
+                                <div class="invalid-feedback">Enter a product name.</div>
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Short name</label>
-                                <input type="text" name="short_name" class="form-control" maxlength="80">
+                                <label class="form-label" for="short_name">Short name</label>
+                                <input type="text" id="short_name" name="short_name" class="form-control" maxlength="80" value="{{ f.short_name or '' }}">
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="brand_search">Brand</label>
                                 <div class="customer-combobox position-relative">
-                                  <input type="hidden" name="brand" id="brand" value="">
-                                  <input type="text" id="brand_search" class="form-control" placeholder="Search brand" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brand_results">
+                                  <input type="hidden" name="brand" id="brand" value="{{ f.brand or '' }}">
+                                  <input type="text" id="brand_search" name="brand_search" class="form-control" value="{{ f.brand_search or f.brand or '' }}" placeholder="Search brand" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brand_results">
                                   <div id="brand_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="category_search">Category <span class="text-danger">*</span></label>
                                 <div class="customer-combobox position-relative">
-                                  <input type="hidden" name="category" id="category" value="">
-                                  <input type="text" id="category_search" class="form-control" placeholder="Select an option" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="category_results">
+                                  <input type="hidden" name="category" id="category" value="{{ f.category or '' }}" required>
+                                  <input type="text" id="category_search" name="category_search" class="form-control" value="{{ f.category_search or f.category or '' }}" placeholder="Select an option" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="category_results">
                                   <div id="category_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
+                                <div class="invalid-feedback d-block" id="category_error" hidden>Select a category.</div>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="type_search">Product Type <span class="text-danger">*</span></label>
                                 <div class="customer-combobox position-relative">
-                                  <input type="hidden" name="product_type" id="product_type" value="">
-                                  <input type="text" id="type_search" class="form-control" value="" placeholder="Search product type" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="type_results" required>
+                                  <input type="hidden" name="product_type" id="product_type" value="{{ f.product_type or '' }}" required>
+                                  <input type="text" id="type_search" name="type_search" class="form-control" value="{{ type_label or f.type_search or '' }}" placeholder="Search product type" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="type_results">
                                   <div id="type_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
+                                <div class="invalid-feedback d-block" id="type_error" hidden>Select a product type.</div>
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="form-label" for="unit_search">Unit <span class="text-danger">*</span></label>
                                 <div class="customer-combobox position-relative">
-                                  <input type="hidden" name="unit" id="unit" value="">
-                                  <input type="text" id="unit_search" class="form-control" value="" placeholder="Search unit" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="unit_results" required>
+                                  <input type="hidden" name="unit" id="unit" value="{{ f.unit or '' }}" required>
+                                  <input type="text" id="unit_search" name="unit_search" class="form-control" value="{{ f.unit_search or f.unit or '' }}" placeholder="Search unit" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="unit_results">
                                   <div id="unit_results" class="customer-suggest" hidden role="listbox"></div>
                                 </div>
+                                <div class="invalid-feedback d-block" id="unit_error" hidden>Select a unit.</div>
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Status <span class="text-danger">*</span></label>
-                                <select name="status" class="form-select">
-                                    <option value="active">Active</option>
-                                    <option value="inactive">Inactive</option>
+                                <label class="form-label" for="product_status">Status <span class="text-danger">*</span></label>
+                                <select id="product_status" name="status" class="form-select" required>
+                                    <option value="active" {% if (f.status or 'active') == 'active' %}selected{% endif %}>Active</option>
+                                    <option value="inactive" {% if f.status == 'inactive' %}selected{% endif %}>Inactive</option>
                                 </select>
+                                <div class="invalid-feedback">Choose a status.</div>
                             </div>
 
                             <div class="col-12">
@@ -139,17 +149,17 @@
                                 <h5 class="text-primary mb-3"><i class="bi bi-upc-scan"></i> Identification</h5>
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">SKU <span class="text-danger">*</span></label>
-                                <input type="text" name="sku" class="form-control" value="{{ product_code }}" readonly>
+                                <label class="form-label" for="product_sku">SKU <span class="text-danger">*</span></label>
+                                <input type="text" id="product_sku" name="sku" class="form-control" value="{{ f.sku or product_code }}" readonly required>
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">Barcode</label>
-                                <input type="text" name="barcode" class="form-control" maxlength="80">
+                                <label class="form-label" for="barcode">Barcode</label>
+                                <input type="text" id="barcode" name="barcode" class="form-control" maxlength="80" value="{{ f.barcode or '' }}">
                                 <div class="form-text">Scan a manufacturer barcode, or leave blank to generate an internal one after saving.</div>
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">HSN</label>
-                                <input type="text" name="hsn_code" class="form-control">
+                                <label class="form-label" for="hsn_code">HSN</label>
+                                <input type="text" id="hsn_code" name="hsn_code" class="form-control" value="{{ f.hsn_code or '' }}">
                                 <div class="form-text">GST HSN for this item. Vendor GST % is entered on the purchase bill.</div>
                             </div>
 
@@ -158,17 +168,18 @@
                                 <h5 class="text-primary mb-3"><i class="bi bi-boxes"></i> Stock</h5>
                             </div>
                             <div class="col-md-4 mb-3">
-                                <label class="form-label">Opening Stock</label>
-                                <input type="number" min="0" step="any" name="stock_qty" id="stock_qty" class="form-control" value="0" required>
+                                <label class="form-label" for="stock_qty">Opening Stock</label>
+                                <input type="number" min="0" step="any" name="stock_qty" id="stock_qty" class="form-control" value="{{ f.stock_qty if f.stock_qty is not none and f.stock_qty != '' else '0' }}" required>
                                 <div class="form-text">Use 0 unless this is old stock already in the shop. New stock comes from Add Purchase.</div>
+                                <div class="invalid-feedback">Enter opening stock (0 or more).</div>
                             </div>
                             <div class="col-md-4 mb-3">
-                                <label class="form-label">Reorder Level</label>
-                                <input type="number" min="0" name="reorder_level" id="reorder_level" class="form-control" value="5">
+                                <label class="form-label" for="reorder_level">Reorder Level</label>
+                                <input type="number" min="0" name="reorder_level" id="reorder_level" class="form-control" value="{{ f.reorder_level if f.reorder_level is not none and f.reorder_level != '' else '5' }}">
                             </div>
                             <div class="col-md-4 mb-3">
-                                <label class="form-label">Minimum Stock</label>
-                                <input type="number" min="0" name="low_stock_threshold" class="form-control" value="0">
+                                <label class="form-label" for="low_stock_threshold">Minimum Stock</label>
+                                <input type="number" min="0" name="low_stock_threshold" id="low_stock_threshold" class="form-control" value="{{ f.low_stock_threshold if f.low_stock_threshold is not none and f.low_stock_threshold != '' else '0' }}">
                             </div>
 
                             <div class="col-12">
@@ -176,8 +187,8 @@
                                 <h5 class="text-primary mb-3"><i class="bi bi-card-text"></i> Other</h5>
                             </div>
                             <div class="col-12 mb-3">
-                                <label class="form-label">Description</label>
-                                <textarea name="description" class="form-control" rows="3"></textarea>
+                                <label class="form-label" for="description">Description</label>
+                                <textarea id="description" name="description" class="form-control" rows="3">{{ f.description or '' }}</textarea>
                             </div>
 
                         </div>
@@ -194,10 +205,10 @@
 
     <div class="card-footer">
         <div class="d-flex flex-wrap gap-2 justify-content-between">
-            <a href="/products" class="btn btn-outline-secondary">Cancel</a>
+            <a href="{{ url_for('product.index') }}" class="btn btn-outline-secondary">Cancel</a>
             <div class="d-flex flex-wrap gap-2">
-                <button type="button" id="btnContinueSave" class="btn btn-outline-primary">Create &amp; create another</button>
-                <button type="button" id="btnSaveProduct" class="btn btn-primary">
+                <button type="submit" name="action" value="another" id="btnContinueSave" class="btn btn-outline-primary">Create &amp; create another</button>
+                <button type="submit" name="action" value="create" id="btnSaveProduct" class="btn btn-primary">
                     <i class="bi bi-check-circle"></i> Create
                 </button>
             </div>
@@ -208,20 +219,6 @@
 
 </form>
 
-</div>
-
-<div class="modal fade" id="priceWarningModal" tabindex="-1">
-    <div class="modal-dialog">
-        <div class="modal-content">
-            <div class="modal-header bg-warning">
-                <h5 class="modal-title"><i class="bi bi-exclamation-triangle-fill"></i> Price Warning</h5>
-            </div>
-            <div class="modal-body">Selling Price is lower than Purchase Price.</div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Ok</button>
-            </div>
-        </div>
-    </div>
 </div>
 
 <script src="{{ url_for('static', filename='js/product.js') }}"></script>

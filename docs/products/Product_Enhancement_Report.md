@@ -57,8 +57,10 @@
 ## Test results
 
 ```
-DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest tests/test_products_catalogue.py tests/test_product_schema_uniques.py -q
-17 passed
+DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest \
+  tests/test_products_catalogue.py tests/test_product_schema_uniques.py \
+  tests/test_purchase_quick_add.py tests/test_product_masters.py -q
+29 passed in 3.42s
 ```
 
 Full `tests/` with `--ignore=tests/test_isolation.py` (module-level `from app import app` needs `requests`, missing from the venv): **71 passed, 14 failed**. Failures: Flask app tests (`ModuleNotFoundError: requests`) and `test_schema_versions` tenant default. Product catalogue, schema unique, masters, and purchase quick-add tests pass.
@@ -69,3 +71,11 @@ Full `tests/` with `--ignore=tests/test_isolation.py` (module-level `from app im
 - Compact pagination window (ellipsis) keeps `q` and `limit`.
 - DECIMAL(12,2) / DECIMAL(12,3) / INT upper bounds on product numbers.
 - Extra tests: schema unique NULL vs duplicate barcodes, CSV barcode isolation, controller image lifecycle.
+
+## Add Product (`/products/add`)
+
+- Opening qty &gt; 0 writes `stock_movements` (`opening` / `product`) in the same transaction as the product insert; qty 0 writes no movement; failure rolls back both.
+- Server-side required fields: name, SKU, status, category, unit, product type (resolved via tenant masters).
+- Failed create re-renders posted values, lookup labels, and the same SKU; uploaded images are deleted.
+- Intro copy: master data here; purchase price and GST on Add Purchase.
+- `product.js` is add-page only: image preview, required lookup checks, submit lock. Vendor/price helpers removed (unused on this page). Create / Create & create another are native submit buttons.

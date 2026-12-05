@@ -1,8 +1,11 @@
 import re
 
+from decimal import Decimal
+
 from pymysql.err import IntegrityError
 
 from db import get_db_connection
+from utils.ownership import record_movement
 from utils.product_validate import validate_product_numbers
 from utils.tenant import current_tenant_id
 
@@ -253,6 +256,17 @@ def add_product(data):
         ensure_brand(data.get("brand"))
 
         product_id = cur.lastrowid
+        opening_qty = data.get("stock_qty") or Decimal("0")
+        if Decimal(str(opening_qty)) > 0:
+            record_movement(
+                cur,
+                product_id,
+                "opening",
+                opening_qty,
+                product_id,
+                "product",
+                "Opening stock",
+            )
         conn.commit()
 
         return product_id

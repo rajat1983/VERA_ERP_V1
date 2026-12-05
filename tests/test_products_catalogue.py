@@ -189,6 +189,31 @@ def _ensure_product_schema():
             cur.execute(
                 "ALTER TABLE product_types ADD COLUMN code VARCHAR(40) NOT NULL DEFAULT 'finished_goods'"
             )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stock_movements (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                product_id INT NOT NULL,
+                movement_type VARCHAR(40) NOT NULL,
+                quantity DECIMAL(12,3) NOT NULL DEFAULT 0,
+                reference_id INT DEFAULT NULL,
+                reference_type VARCHAR(40) DEFAULT NULL,
+                remarks VARCHAR(255) DEFAULT NULL
+            )
+            """
+        )
+        for name, ddl in (
+            ("tenant_id", "INT NOT NULL DEFAULT 0"),
+            ("product_id", "INT NOT NULL DEFAULT 0"),
+            ("movement_type", "VARCHAR(40) NOT NULL DEFAULT 'opening'"),
+            ("quantity", "DECIMAL(12,3) NOT NULL DEFAULT 0"),
+            ("reference_id", "INT DEFAULT NULL"),
+            ("reference_type", "VARCHAR(40) DEFAULT NULL"),
+            ("remarks", "VARCHAR(255) DEFAULT NULL"),
+        ):
+            if not _has_column(cur, "stock_movements", name):
+                cur.execute("ALTER TABLE stock_movements ADD COLUMN `%s` %s" % (name, ddl))
         conn.commit()
     finally:
         cur.close()
@@ -205,6 +230,7 @@ def _cleanup():
         if ids:
             fmt = ",".join(["%s"] * len(ids))
             for table in (
+                "stock_movements",
                 "products",
                 "product_categories",
                 "product_units",
@@ -796,3 +822,216 @@ def test_edit_replaces_image_on_success(tmp_path, monkeypatch):
         assert names[0].endswith(".png")
     finally:
         ctx.pop()
+
+
+def _movements(product_id, tenant_id):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT * FROM stock_movements
+            WHERE tenant_id=%s AND product_id=%s
+            ORDER BY id
+            """,
+            (tenant_id, product_id),
+        )
+        return cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def test_opening_stock_creates_movement(shops):
+    tenant_a, tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("OPEN-10", stock_qty="10.5", name="Opened"))
+        row = product_model.get_product(pid)
+        assert Decimal(str(row["stock_qty"])) == Decimal("10.500")
+        moves = _movements(pid, tenant_a["id"])
+        assert len(moves) == 1
+        assert moves[0]["movement_type"] == "opening"
+        assert Decimal(str(moves[0]["quantity"])) == Decimal("10.500")
+        assert moves[0]["reference_type"] == "product"
+        assert moves[0]["reference_id"] == pid
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_b["id"])
+    try:
+        assert not _movements(pid, tenant_b["id"])
+        assert product_model.get_product(pid) is None
+    finally:
+        ctx.pop()
+
+
+def test_zero_opening_stock_has_no_movement(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("OPEN-0", stock_qty="0", name="Empty open"))
+        assert not _movements(pid, tenant_a["id"])
+        assert Decimal(str(product_model.get_product(pid)["stock_qty"])) == Decimal("0.000")
+    finally:
+        ctx.pop()
+
+
+def test_opening_stock_rolls_back_when_movement_fails(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        monkeypatch.setattr(
+            product_model,
+            "record_movement",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("movement failed")),
+        )
+        with pytest.raises(RuntimeError, match="movement failed"):
+            product_model.add_product(_payload("OPEN-RB", stock_qty="4", name="Rollback open"))
+        assert not product_model.get_all_products("Rollback open", 10, 0)
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM products WHERE tenant_id=%s AND sku=%s",
+            (tenant_a["id"], "OPEN-RB"),
+        )
+        assert cur.fetchone()["c"] == 0
+        cur.close()
+        conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_validate_add_requires_masters():
+    from utils.product_validate import validate_product_numbers
+
+    base = {
+        "name": "Need masters",
+        "sku": "NEED-1",
+        "status": "active",
+        "stock_qty": "0",
+    }
+    with pytest.raises(ValueError, match="Category"):
+        validate_product_numbers(base, require_masters=True)
+    with pytest.raises(ValueError, match="Unit"):
+        validate_product_numbers(dict(base, category="Grocery"), require_masters=True)
+    with pytest.raises(ValueError, match="Product type"):
+        validate_product_numbers(dict(base, category="Grocery", unit="pcs"), require_masters=True)
+    with pytest.raises(ValueError, match="Status"):
+        validate_product_numbers(
+            dict(base, category="Grocery", unit="pcs", product_type="finished_goods", status="nope"),
+            require_masters=True,
+        )
+
+
+def _post_add(monkeypatch, data, tenant_id=9):
+    from controllers import product_controller as pc
+
+    monkeypatch.setattr(pc, "_require_product_write", lambda action: None)
+    captured = {"flashes": [], "redirects": []}
+
+    def fake_render(template, **kwargs):
+        captured["template"] = template
+        captured["kwargs"] = kwargs
+        return "rendered"
+
+    monkeypatch.setattr(pc, "render_template", fake_render)
+    monkeypatch.setattr(pc, "flash", lambda msg, cat="info": captured["flashes"].append((msg, cat)))
+    monkeypatch.setattr(pc, "redirect", lambda url: captured["redirects"].append(url) or url)
+    monkeypatch.setattr(pc, "url_for", lambda endpoint, **k: "/" + endpoint.replace("product.", ""))
+    ctx = _app.test_request_context("/products/add", method="POST", data=data)
+    ctx.push()
+    session["tenant_id"] = tenant_id
+    session["role"] = "admin"
+    g.tenant_id = tenant_id
+    try:
+        result = pc.add_product()
+        captured["result"] = result
+        return captured
+    finally:
+        ctx.pop()
+
+
+def test_add_form_preserves_values_and_sku_on_error(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    captured = _post_add(
+        monkeypatch,
+        {
+            "name": "Keep Me",
+            "sku": "KEEP-SKU-1",
+            "short_name": "Keep",
+            "brand": "Acme",
+            "brand_search": "Acme",
+            "category": "",
+            "unit": "pcs",
+            "unit_search": "pcs",
+            "product_type": "finished_goods",
+            "type_search": "Finished goods",
+            "status": "inactive",
+            "barcode": "KEEP-BC",
+            "stock_qty": "3",
+            "description": "notes",
+            "action": "create",
+        },
+        tenant_a["id"],
+    )
+    assert captured["template"] == "products/add.html"
+    form = captured["kwargs"]["form"]
+    assert captured["kwargs"]["product_code"] == "KEEP-SKU-1"
+    assert form["name"] == "Keep Me"
+    assert form["sku"] == "KEEP-SKU-1"
+    assert form["unit"] == "pcs"
+    assert form["status"] == "inactive"
+    assert form["stock_qty"] == "3"
+    assert form["description"] == "notes"
+    assert any("Category" in msg for msg, _cat in captured["flashes"])
+
+
+def test_add_create_and_create_another_redirects(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    payload = {
+        "name": "Redirect One",
+        "sku": "RED-1",
+        "category": "Grocery",
+        "category_search": "Grocery",
+        "unit": "pcs",
+        "unit_search": "pcs",
+        "product_type": "finished_goods",
+        "type_search": "Finished goods",
+        "status": "active",
+        "stock_qty": "0",
+        "action": "create",
+    }
+    created = _post_add(monkeypatch, payload, tenant_a["id"])
+    assert created["redirects"] == ["/index"]
+    another = _post_add(
+        monkeypatch,
+        dict(payload, name="Redirect Two", sku="RED-2", action="another"),
+        tenant_a["id"],
+    )
+    assert another["redirects"] == ["/add_product"]
+
+
+def test_add_duplicate_sku_preserves_form(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        product_model.add_product(_payload("DUP-ADD", name="First", barcode="DUP-ADD-BC"))
+    finally:
+        ctx.pop()
+    captured = _post_add(
+        monkeypatch,
+        {
+            "name": "Second",
+            "sku": "DUP-ADD",
+            "category": "Grocery",
+            "unit": "pcs",
+            "product_type": "finished_goods",
+            "status": "active",
+            "stock_qty": "0",
+        },
+        tenant_a["id"],
+    )
+    assert captured["kwargs"]["form"]["name"] == "Second"
+    assert captured["kwargs"]["product_code"] == "DUP-ADD"
+    assert any("SKU" in msg or "already exists" in msg.lower() for msg, _cat in captured["flashes"])
+

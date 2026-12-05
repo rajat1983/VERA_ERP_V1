@@ -124,7 +124,7 @@ def parse_limit(value, default=10, minimum=1, maximum=100):
     return min(max(limit, minimum), maximum)
 
 
-def validate_product_numbers(data, opening_stock=True):
+def validate_product_numbers(data, opening_stock=True, require_masters=False):
     """Return a copy with Decimal/int fields coerced and validated."""
     out = dict(data)
     out["cost_price"] = parse_money(data.get("cost_price"), "Purchase price", default=ZERO)
@@ -151,4 +151,17 @@ def validate_product_numbers(data, opening_stock=True):
     if status not in ("active", "inactive"):
         raise ValueError("Status must be active or inactive.")
     out["status"] = status
+    if require_masters:
+        category = (data.get("category") or "").strip()
+        unit = (data.get("unit") or "").strip()
+        product_type = (data.get("product_type") or "").strip()
+        if not category:
+            raise ValueError("Category is required.")
+        if not unit:
+            raise ValueError("Unit is required.")
+        if not product_type:
+            raise ValueError("Product type is required.")
+        out["category"] = category
+        out["unit"] = unit
+        out["product_type"] = product_type
     return out

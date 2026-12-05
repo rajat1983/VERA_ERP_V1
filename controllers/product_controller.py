@@ -22,6 +22,39 @@ from utils.uploads import delete_product_image, save_product_image
 product_bp = Blueprint("product", __name__)
 
 
+def _add_form_values():
+    return {
+        "name": request.form.get("name") or "",
+        "short_name": request.form.get("short_name") or "",
+        "brand": request.form.get("brand") or "",
+        "brand_search": request.form.get("brand_search") or request.form.get("brand") or "",
+        "category": request.form.get("category") or "",
+        "category_search": request.form.get("category_search") or request.form.get("category") or "",
+        "product_type": request.form.get("product_type") or "",
+        "type_search": request.form.get("type_search") or "",
+        "unit": request.form.get("unit") or "",
+        "unit_search": request.form.get("unit_search") or request.form.get("unit") or "",
+        "status": request.form.get("status") or "active",
+        "sku": request.form.get("sku") or "",
+        "barcode": request.form.get("barcode") or "",
+        "hsn_code": request.form.get("hsn_code") or "",
+        "stock_qty": request.form.get("stock_qty") if request.form.get("stock_qty") not in (None, "") else "0",
+        "reorder_level": request.form.get("reorder_level") if request.form.get("reorder_level") not in (None, "") else "5",
+        "low_stock_threshold": request.form.get("low_stock_threshold") or "0",
+        "description": request.form.get("description") or "",
+    }
+
+
+def _render_add(vendors, product_code, form_values=None, type_label=""):
+    return render_template(
+        "products/add.html",
+        vendors=vendors,
+        product_code=product_code,
+        form=form_values or {},
+        type_label=type_label,
+    )
+
+
 def _product_form_data(image_name):
     return {
         "vendor_id": None,
@@ -79,15 +112,30 @@ def add_product():
     product_code = product_model.generate_product_code()
 
     if request.method == "POST":
+        form_values = _add_form_values()
+        posted_sku = (form_values.get("sku") or "").strip()
+        if posted_sku:
+            product_code = posted_sku
+        type_label = (form_values.get("type_search") or "").strip() or product_model.type_display_name(
+            form_values.get("product_type")
+        )
         image_name = None
         try:
             image_name = save_product_image(request.files.get("image"), session.get("tenant_id"))
-            data = validate_product_numbers(_product_form_data(image_name), opening_stock=True)
-
-            if not (data.get("unit") or "").strip():
+            data = validate_product_numbers(
+                _product_form_data(image_name),
+                opening_stock=True,
+                require_masters=True,
+            )
+            data["unit"] = product_model.ensure_unit(data.get("unit"))
+            if not data.get("unit"):
                 raise ValueError("Unit is required.")
-            if not (data.get("product_type") or "").strip():
+            data["product_type"] = product_model.resolve_product_type(data.get("product_type"))
+            if not data.get("product_type"):
                 raise ValueError("Product type is required.")
+            data["category"] = product_model.ensure_category(data.get("category"))
+            if not data.get("category"):
+                raise ValueError("Category is required.")
             if product_model.product_name_exists(data["name"]):
                 raise ValueError("Product name already exists.")
 
@@ -102,19 +150,10 @@ def add_product():
         except Exception as e:
             delete_product_image(image_name)
             print("Product Add Error :", e)
-            flash(f"Error : {e}", "danger")
-            return render_template(
-                "products/add.html",
-                vendors=vendors,
-                product_code=product_code,
-            )
+            flash(str(e), "danger")
+            return _render_add(vendors, product_code, form_values, type_label=type_label)
 
-    # GET Request
-    return render_template(
-        "products/add.html",
-        vendors=vendors,
-        product_code=product_code,
-    )
+    return _render_add(vendors, product_code)
 
 
 @product_bp.route("/products/bulk-template.csv")
