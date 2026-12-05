@@ -1,3 +1,5 @@
+import logging
+
 from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 
 from models import platform_settings_model, platform_user_model, subscription_model, tenant_model, user_model
@@ -6,6 +8,7 @@ from utils.shop_type import SHOP_TYPES, label as shop_type_label
 from utils.tenant import bind_platform_session
 
 platform_bp = Blueprint("platform", __name__, url_prefix="/platform")
+logger = logging.getLogger(__name__)
 
 
 @platform_bp.route("/login", methods=["GET", "POST"])
@@ -59,57 +62,36 @@ def shops():
     )
 
 
+def _shop_form(data=None):
+    source = data or request.form
+    return {
+        "name": source.get("name", ""),
+        "shop_code": source.get("shop_code", ""),
+        "owner_name": source.get("owner_name", ""),
+        "owner_email": source.get("owner_email", ""),
+        "owner_username": source.get("owner_username", ""),
+        "shop_type": source.get("shop_type", "general"),
+    }
+
+
 @platform_bp.route("/shops/add", methods=["GET", "POST"])
 def shop_add():
-    form = {
-        "name": request.form.get("name", ""),
-        "shop_code": request.form.get("shop_code", ""),
-        "owner_name": request.form.get("owner_name", ""),
-        "owner_email": request.form.get("owner_email", ""),
-        "owner_username": request.form.get("owner_username", ""),
-        "shop_type": request.form.get("shop_type", "general"),
-    }
+    form = _shop_form()
     if request.method != "POST":
         return render_template("platform/shop_form.html", form=form, shop_types=SHOP_TYPES)
-    tenant = None
     try:
-        tenant = tenant_model.create_tenant(
-            form["name"],
-            shop_code=form["shop_code"] or None,
-            shop_type=form["shop_type"],
-        )
-        roles = {r["name"]: r["id"] for r in user_model.list_roles()}
-        if "admin" not in roles:
-            raise ValueError("Admin role is missing.")
-        user_model.create_user(
-            form["owner_username"],
-            request.form.get("owner_password", ""),
-            roles["admin"],
-            is_active=1,
-            full_name=form["owner_name"],
-            email=form["owner_email"],
-            tenant_id=tenant["id"],
-        )
-        plans = subscription_model.list_plans()
-        default_plan = next((p for p in plans if p["code"] == "Q12"), plans[0] if plans else None)
-        if default_plan:
-            subscription_model.ensure_pending(
-                tenant["id"],
-                default_plan["id"],
-            )
+        payload = tenant_model.parse_shop_create_form(request.form)
+        tenant = tenant_model.provision_shop(payload)
     except ValueError as exc:
-        if tenant:
-            tenant_model.delete_tenant(tenant["id"])
         flash(str(exc), "danger")
         return render_template("platform/shop_form.html", form=form, shop_types=SHOP_TYPES)
     except Exception:
-        if tenant:
-            tenant_model.delete_tenant(tenant["id"])
-        flash("Could not create shop. Use a unique shop code.", "danger")
+        logger.exception("Shop provisioning failed")
+        flash("Could not create shop. Try again.", "danger")
         return render_template("platform/shop_form.html", form=form, shop_types=SHOP_TYPES)
     write_audit("CREATE", "platform", "tenant", tenant["id"], tenant["shop_code"])
     flash(
-        f"Shop {tenant['shop_code']} created. Activate a plan after payment is verified.",
+        "Shop %s created. Activate a plan after payment is verified." % tenant["shop_code"],
         "success",
     )
     return redirect(url_for("platform.shop_view", id=tenant["id"]))

@@ -196,6 +196,34 @@ def _add_event(cur, tenant_id, subscription_id, event_type, notes=""):
     )
 
 
+def ensure_pending_on_cursor(cur, tenant_id, plan):
+    """Create a pending subscription on an open provisioning cursor. Does not commit or activate."""
+    if not plan or not plan.get("is_active"):
+        raise ValueError("Choose a valid plan.")
+    if not plan.get("id"):
+        raise ValueError("Choose a valid plan.")
+    grace = _grace_days(cur)
+    cur.execute(
+        """
+        INSERT INTO subscriptions (tenant_id, plan_id, status, grace_days)
+        VALUES (%s, %s, 'pending', %s)
+        ON DUPLICATE KEY UPDATE plan_id=VALUES(plan_id), status='pending'
+        """,
+        (tenant_id, plan["id"], grace),
+    )
+    cur.execute("SELECT id, status FROM subscriptions WHERE tenant_id=%s", (tenant_id,))
+    sub = cur.fetchone()
+    if not sub:
+        raise ValueError("Could not create a pending subscription.")
+    if (sub.get("status") or "").lower() != "pending":
+        cur.execute(
+            "UPDATE subscriptions SET status='pending', plan_id=%s WHERE id=%s AND tenant_id=%s",
+            (plan["id"], sub["id"], tenant_id),
+        )
+    _add_event(cur, tenant_id, sub["id"], "pending", "Plan %s" % plan.get("code"))
+    return sub["id"]
+
+
 def ensure_pending(tenant_id, plan_id):
     plan = get_plan(plan_id)
     if not plan or not plan.get("is_active"):
@@ -203,18 +231,7 @@ def ensure_pending(tenant_id, plan_id):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        grace = _grace_days(cur)
-        cur.execute(
-            """
-            INSERT INTO subscriptions (tenant_id, plan_id, status, grace_days)
-            VALUES (%s, %s, 'pending', %s)
-            ON DUPLICATE KEY UPDATE plan_id=VALUES(plan_id), status='pending'
-            """,
-            (tenant_id, plan_id, grace),
-        )
-        cur.execute("SELECT id FROM subscriptions WHERE tenant_id=%s", (tenant_id,))
-        sub = cur.fetchone()
-        _add_event(cur, tenant_id, sub["id"], "pending", f"Plan {plan['code']}")
+        ensure_pending_on_cursor(cur, tenant_id, plan)
         conn.commit()
         return get_for_tenant(tenant_id)
     except Exception:

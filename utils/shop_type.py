@@ -17,6 +17,13 @@ def normalize(value):
     return DEFAULT
 
 
+def require(value):
+    code = (value or "").strip().lower()
+    if code not in CODES:
+        raise ValueError("Choose a valid shop type.")
+    return code
+
+
 def label(value):
     return LABELS.get(normalize(value), LABELS[DEFAULT])
 

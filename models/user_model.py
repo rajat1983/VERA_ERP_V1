@@ -318,6 +318,56 @@ def create_user(username, password, role_id, is_active=1, full_name="", email=""
         conn.close()
 
 
+def insert_shop_owner(cur, tenant_id, username, password, role_id, full_name, email):
+    """Insert the first shop admin on an open provisioning cursor. Does not commit."""
+    username = (username or "").strip()
+    if not username or not password:
+        raise ValueError("Username and password are required.")
+    full_name, email, mobile = _clean_profile(full_name, email, "", require_email=True)
+    cur.execute(
+        "SELECT id FROM users WHERE tenant_id=%s AND username=%s",
+        (tenant_id, username),
+    )
+    if cur.fetchone():
+        raise ValueError("Username already exists.")
+    _assert_unique_email(cur, email, tenant_id=tenant_id)
+    cur.execute("SELECT name FROM roles WHERE id=%s", (role_id,))
+    role = cur.fetchone()
+    if not role or role["name"] != "admin":
+        raise ValueError("Admin role is missing.")
+    cur.execute(
+        """
+        INSERT INTO users (tenant_id, username, password_hash, role_id, is_active, status, full_name, email, mobile)
+        VALUES (%s, %s, %s, %s, 1, 'active', %s, %s, %s)
+        """,
+        (
+            tenant_id,
+            username,
+            generate_password_hash(password),
+            role_id,
+            full_name,
+            email,
+            mobile,
+        ),
+    )
+    if _has_role_col(cur):
+        cur.execute(
+            "UPDATE users SET role=%s WHERE tenant_id=%s AND username=%s",
+            (role["name"], tenant_id, username),
+        )
+    user_id = cur.lastrowid
+    if not user_id:
+        cur.execute(
+            "SELECT id FROM users WHERE tenant_id=%s AND username=%s",
+            (tenant_id, username),
+        )
+        row = cur.fetchone()
+        user_id = row["id"] if row else None
+    if not user_id:
+        raise ValueError("Could not create the shop admin.")
+    return user_id
+
+
 def update_user(user_id, role_id, is_active, password=None, full_name="", email="", mobile=""):
     existing = get_user(user_id)
     if not existing:
