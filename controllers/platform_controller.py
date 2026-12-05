@@ -3,6 +3,7 @@ import logging
 from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 
 from models import platform_settings_model, platform_user_model, subscription_model, tenant_model, user_model
+from utils.plan_validate import plan_form_from_plan, plan_form_from_request
 from utils.audit import write_audit
 from utils.shop_type import SHOP_TYPES, label as shop_type_label
 from utils.tenant import bind_platform_session
@@ -192,29 +193,23 @@ def plan_edit(id):
     plan = subscription_model.get_plan(id)
     if not plan:
         abort(404)
+    form = plan_form_from_plan(plan)
     if request.method == "POST":
+        form = plan_form_from_request(request.form)
         try:
-            rupees = float(request.form.get("price_rupees") or 0)
-            subscription_model.update_plan(
-                id,
-                request.form.get("name"),
-                request.form.get("duration_days"),
-                int(round(rupees * 100)),
-                request.form.get("gst_rate") or 18,
-                request.form.get("max_users") or 5,
-                bool(request.form.get("is_public")),
-                bool(request.form.get("is_active")),
-                bool(request.form.get("allow_pos")),
-                bool(request.form.get("allow_production")),
-                bool(request.form.get("allow_services")),
-                int(round(float(request.form.get("extra_user_price_rupees") or 0) * 100)),
-            )
-            flash("Plan saved.", "success")
-            return redirect(url_for("platform.plans"))
+            payload = subscription_model.parse_plan_form(request.form)
+            subscription_model.update_plan(id, payload)
         except ValueError as exc:
             flash(str(exc), "danger")
-            plan = subscription_model.get_plan(id)
-    return render_template("platform/plan_form.html", plan=plan)
+            return render_template("platform/plan_form.html", plan=plan, form=form)
+        except Exception:
+            logger.exception("Plan update failed")
+            flash("Could not save the plan. Try again.", "danger")
+            return render_template("platform/plan_form.html", plan=plan, form=form)
+        write_audit("UPDATE", "platform", "plan", id, plan.get("code"))
+        flash("Plan saved.", "success")
+        return redirect(url_for("platform.plans"))
+    return render_template("platform/plan_form.html", plan=plan, form=form)
 
 
 @platform_bp.route("/shops/<int:id>/status", methods=["POST"])

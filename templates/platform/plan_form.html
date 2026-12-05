@@ -20,19 +20,19 @@
           <div class="row g-2">
             <div class="col-md-6">
               <label class="form-label" for="name">Name</label>
-              <input class="form-control form-control-sm" id="name" name="name" required value="{{ plan.name }}">
+              <input class="form-control form-control-sm" id="name" name="name" required maxlength="80" value="{{ form.name }}">
             </div>
             <div class="col-md-6">
               <label class="form-label" for="duration_days">Duration (days)</label>
-              <input class="form-control form-control-sm" id="duration_days" name="duration_days" type="number" min="1" required value="{{ plan.duration_days }}">
+              <input class="form-control form-control-sm" id="duration_days" name="duration_days" type="number" min="1" max="3650" required value="{{ form.duration_days }}">
             </div>
             <div class="col-md-6">
               <label class="form-label" for="price_rupees">Price ex GST (₹)</label>
-              <input class="form-control form-control-sm" id="price_rupees" name="price_rupees" type="number" min="0" step="1" required value="{{ (plan.price_paise / 100)|int }}">
+              <input class="form-control form-control-sm" id="price_rupees" name="price_rupees" type="number" min="0" step="0.01" required value="{{ form.price_rupees }}">
             </div>
             <div class="col-md-6">
               <label class="form-label" for="gst_rate">GST %</label>
-              <input class="form-control form-control-sm" id="gst_rate" name="gst_rate" type="number" min="0" step="0.01" required value="{{ plan.gst_rate }}">
+              <input class="form-control form-control-sm" id="gst_rate" name="gst_rate" type="number" min="0" max="100" step="0.01" required value="{{ form.gst_rate }}">
             </div>
           </div>
         </div>
@@ -45,11 +45,11 @@
           <div class="row g-2">
             <div class="col-md-6">
               <label class="form-label" for="max_users">Included users</label>
-              <input class="form-control form-control-sm" id="max_users" name="max_users" type="number" min="1" required value="{{ plan.max_users }}">
+              <input class="form-control form-control-sm" id="max_users" name="max_users" type="number" min="1" max="500" required value="{{ form.max_users }}">
             </div>
             <div class="col-md-6">
               <label class="form-label" for="extra_user_price_rupees">Extra user (₹)</label>
-              <input class="form-control form-control-sm" id="extra_user_price_rupees" name="extra_user_price_rupees" type="number" min="0" step="1" required value="{{ ((plan.extra_user_price_paise or 0) / 100)|int }}">
+              <input class="form-control form-control-sm" id="extra_user_price_rupees" name="extra_user_price_rupees" type="number" min="0" step="0.01" required value="{{ form.extra_user_price_rupees }}">
             </div>
           </div>
           <p class="form-text mb-0 mt-1">Per extra user for this plan period. A shop can override the rate.</p>
@@ -62,19 +62,19 @@
         <div class="card-body">
           <div class="d-flex flex-wrap gap-4 align-items-center">
             <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="allow_pos" name="allow_pos" value="1" {% if plan.allow_pos %}checked{% endif %}>
+              <input class="form-check-input" type="checkbox" id="allow_pos" name="allow_pos" value="1" {% if form.allow_pos %}checked{% endif %}>
               <label class="form-check-label" for="allow_pos">Point of Sale</label>
             </div>
             <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="allow_production" name="allow_production" value="1" {% if plan.allow_production %}checked{% endif %}>
+              <input class="form-check-input" type="checkbox" id="allow_production" name="allow_production" value="1" {% if form.allow_production %}checked{% endif %}>
               <label class="form-check-label" for="allow_production">Production</label>
             </div>
             <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="allow_services" name="allow_services" value="1" {% if plan.allow_services %}checked{% endif %}>
+              <input class="form-check-input" type="checkbox" id="allow_services" name="allow_services" value="1" {% if form.allow_services %}checked{% endif %}>
               <label class="form-check-label" for="allow_services">Services</label>
             </div>
             <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="is_public" name="is_public" value="1" {% if plan.is_public %}checked{% endif %}>
+              <input class="form-check-input" type="checkbox" id="is_public" name="is_public" value="1" {% if form.is_public %}checked{% endif %}>
               <label class="form-check-label" for="is_public">Public on shop signup</label>
             </div>
           </div>
@@ -86,7 +86,7 @@
         <div class="page-card-title">Plan status</div>
         <div class="card-body">
           <div class="form-check mb-1">
-            <input class="form-check-input" type="checkbox" id="is_active" name="is_active" value="1" {% if plan.is_active %}checked{% endif %}>
+            <input class="form-check-input" type="checkbox" id="is_active" name="is_active" value="1" {% if form.is_active %}checked{% endif %}>
             <label class="form-check-label" for="is_active">This plan is active</label>
           </div>
           <p class="form-text mb-2">Plan-wide. Inactive plans cannot be assigned or shown on signup.</p>

@@ -64,7 +64,10 @@ def create_order():
             receipt=f"t{tenant_id}-p{plan['id']}",
             notes={"tenant_id": str(tenant_id), "plan_id": str(plan["id"])},
         )
+        platform_billing_model.record_order(order["id"], tenant_id, plan, _ex, _gst, total)
     except razorpay_util.RazorpayError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify(
         {
@@ -88,17 +91,27 @@ def verify():
     plan_id = payload.get("plan_id")
     if not razorpay_util.verify_checkout_signature(order_id, payment_id, signature):
         return jsonify({"error": "Payment signature is invalid."}), 400
-    plan = subscription_model.get_plan(plan_id)
+    quote = platform_billing_model.get_order(order_id)
+    tenant_id = session.get("tenant_id")
+    if quote:
+        if int(quote["tenant_id"]) != int(tenant_id):
+            return jsonify({"error": "Payment does not belong to this shop."}), 400
+        plan = subscription_model.get_plan(quote["plan_id"])
+        amount = quote["total_paise"]
+    else:
+        plan = subscription_model.get_plan(plan_id)
+        if not plan:
+            return jsonify({"error": "Plan not found."}), 400
+        _ex, _gst, amount = razorpay_util.quote_plan(plan)
     if not plan:
         return jsonify({"error": "Plan not found."}), 400
-    _ex, _gst, total = razorpay_util.quote_plan(plan)
     try:
         result = platform_billing_model.fulfill(
-            session["tenant_id"],
+            tenant_id,
             plan,
             payment_id,
             order_id,
-            total,
+            amount,
             source="razorpay",
         )
     except ValueError as exc:

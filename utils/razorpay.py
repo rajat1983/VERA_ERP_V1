@@ -4,6 +4,7 @@ import hashlib
 import json
 import urllib.error
 import urllib.request
+from decimal import Decimal, ROUND_HALF_UP
 
 from models import platform_settings_model
 
@@ -13,9 +14,12 @@ class RazorpayError(ValueError):
 
 
 def quote_plan(plan):
-    ex = int(plan.get("price_paise") or 0)
-    gst_rate = float(plan.get("gst_rate") or 0)
-    gst = int(round(ex * gst_rate / 100.0))
+    plan = plan or {}
+    ex = int(plan.get("price_paise") or plan.get("amount_ex_paise") or 0)
+    gst_rate = Decimal(str(plan.get("gst_rate") or 0))
+    if not gst_rate.is_finite() or gst_rate < 0:
+        gst_rate = Decimal("0")
+    gst = int((Decimal(ex) * gst_rate / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
     return ex, gst, ex + gst
 
 

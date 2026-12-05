@@ -1,6 +1,8 @@
 from datetime import date, timedelta
+from decimal import Decimal
 
 from db import get_db_connection
+from utils.plan_validate import parse_plan_form
 
 
 def _grace_days(cur, override=None):
@@ -92,23 +94,32 @@ def get_plan(plan_id):
         conn.close()
 
 
-def update_plan(
-    plan_id,
-    name,
-    duration_days,
-    price_paise,
-    gst_rate,
-    max_users,
-    is_public,
-    is_active,
-    allow_pos=True,
-    allow_production=True,
-    allow_services=True,
-    extra_user_price_paise=0,
-):
+_SUBSCRIPTION_SELECT = """
+            SELECT s.*, p.code AS plan_code, p.name AS plan_name,
+                   IFNULL(s.purchased_duration_days, p.duration_days) AS duration_days,
+                   IFNULL(s.purchased_price_paise, p.price_paise) AS price_paise,
+                   IFNULL(s.purchased_gst_rate, p.gst_rate) AS gst_rate,
+                   IFNULL(s.purchased_max_users, p.max_users) AS included_users,
+                   IFNULL(s.purchased_allow_pos, p.allow_pos) AS allow_pos,
+                   IFNULL(s.purchased_allow_production, p.allow_production) AS allow_production,
+                   IFNULL(s.purchased_allow_services, p.allow_services) AS allow_services,
+                   IFNULL(s.purchased_extra_user_price_paise, p.extra_user_price_paise)
+                       AS plan_extra_user_price_paise
+            FROM subscriptions s
+            JOIN subscription_plans p ON p.id = s.plan_id
+            WHERE s.tenant_id=%s
+            LIMIT 1
+"""
+
+
+def update_plan(plan_id, payload):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
+        cur.execute("SELECT id, code FROM subscription_plans WHERE id=%s", (plan_id,))
+        row = cur.fetchone()
+        if not row:
+            raise ValueError("Plan not found.")
         cur.execute(
             """
             UPDATE subscription_plans
@@ -119,24 +130,23 @@ def update_plan(
             WHERE id=%s
             """,
             (
-                (name or "").strip(),
-                int(duration_days),
-                int(price_paise),
-                float(gst_rate),
-                int(max_users),
-                1 if is_public else 0,
-                1 if is_active else 0,
-                1 if allow_pos else 0,
-                1 if allow_production else 0,
-                1 if allow_services else 0,
-                max(0, int(extra_user_price_paise or 0)),
+                payload["name"],
+                payload["duration_days"],
+                payload["price_paise"],
+                payload["gst_rate"],
+                payload["max_users"],
+                1 if payload["is_public"] else 0,
+                1 if payload["is_active"] else 0,
+                1 if payload["allow_pos"] else 0,
+                1 if payload["allow_production"] else 0,
+                1 if payload["allow_services"] else 0,
+                payload["extra_user_price_paise"],
                 plan_id,
             ),
         )
-        if cur.rowcount == 0:
-            raise ValueError("Plan not found.")
         conn.commit()
-    except ValueError:
+        return get_plan(plan_id)
+    except Exception:
         conn.rollback()
         raise
     finally:
@@ -144,22 +154,80 @@ def update_plan(
         conn.close()
 
 
+def _flag(value, default=1):
+    if value is None:
+        return 1 if default else 0
+    return 1 if value else 0
+
+
+def snapshot_terms_from_plan(plan, quote=None):
+    src = quote or plan or {}
+    duration = src.get("duration_days")
+    if duration is None:
+        duration = (plan or {}).get("duration_days") or 365
+    max_users = src.get("max_users")
+    if max_users is None:
+        max_users = (plan or {}).get("max_users") or 5
+    price = src.get("amount_ex_paise")
+    if price is None:
+        price = src.get("price_paise")
+    if price is None:
+        price = (plan or {}).get("price_paise") or 0
+    gst = src.get("gst_rate")
+    if gst is None:
+        gst = (plan or {}).get("gst_rate") or 0
+    extra = src.get("extra_user_price_paise")
+    if extra is None:
+        extra = (plan or {}).get("extra_user_price_paise") or 0
+    return {
+        "purchased_duration_days": int(duration),
+        "purchased_max_users": int(max_users),
+        "purchased_price_paise": int(price),
+        "purchased_gst_rate": Decimal(str(gst)),
+        "purchased_extra_user_price_paise": int(extra),
+        "purchased_allow_pos": _flag(src.get("allow_pos", (plan or {}).get("allow_pos", 1))),
+        "purchased_allow_production": _flag(
+            src.get("allow_production", (plan or {}).get("allow_production", 1))
+        ),
+        "purchased_allow_services": _flag(
+            src.get("allow_services", (plan or {}).get("allow_services", 1))
+        ),
+    }
+
+
+def _write_purchased_terms(cur, subscription_id, terms):
+    cur.execute(
+        """
+        UPDATE subscriptions
+        SET purchased_max_users=%s,
+            purchased_duration_days=%s,
+            purchased_price_paise=%s,
+            purchased_gst_rate=%s,
+            purchased_extra_user_price_paise=%s,
+            purchased_allow_pos=%s,
+            purchased_allow_production=%s,
+            purchased_allow_services=%s
+        WHERE id=%s
+        """,
+        (
+            terms["purchased_max_users"],
+            terms["purchased_duration_days"],
+            terms["purchased_price_paise"],
+            terms["purchased_gst_rate"],
+            terms["purchased_extra_user_price_paise"],
+            terms["purchased_allow_pos"],
+            terms["purchased_allow_production"],
+            terms["purchased_allow_services"],
+            subscription_id,
+        ),
+    )
+
+
 def get_for_tenant(tenant_id):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        cur.execute(
-            """
-            SELECT s.*, p.code AS plan_code, p.name AS plan_name, p.duration_days, p.price_paise,
-                   p.max_users AS included_users, p.allow_pos, p.allow_production, p.allow_services,
-                   p.extra_user_price_paise AS plan_extra_user_price_paise
-            FROM subscriptions s
-            JOIN subscription_plans p ON p.id = s.plan_id
-            WHERE s.tenant_id=%s
-            LIMIT 1
-            """,
-            (tenant_id,),
-        )
+        cur.execute(_SUBSCRIPTION_SELECT, (tenant_id,))
         return cur.fetchone()
     finally:
         cur.close()
@@ -242,7 +310,7 @@ def ensure_pending(tenant_id, plan_id):
         conn.close()
 
 
-def activate(tenant_id, plan_id=None, note="Activated"):
+def activate(tenant_id, plan_id=None, note="Activated", quote=None):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -253,8 +321,9 @@ def activate(tenant_id, plan_id=None, note="Activated"):
         plan = cur.fetchone()
         if not plan:
             raise ValueError("Plan not found.")
+        terms = snapshot_terms_from_plan(plan, quote)
         today = date.today()
-        ends = today + timedelta(days=int(plan["duration_days"]))
+        ends = today + timedelta(days=terms["purchased_duration_days"])
         grace = _grace_days(cur, sub["grace_days"] if sub else None)
         if sub:
             cur.execute(
@@ -275,6 +344,7 @@ def activate(tenant_id, plan_id=None, note="Activated"):
                 (tenant_id, plan_id, today, ends, grace),
             )
             sub_id = cur.lastrowid
+        _write_purchased_terms(cur, sub_id, terms)
         _add_event(cur, tenant_id, sub_id, "activate", note)
         conn.commit()
         return get_for_tenant(tenant_id)
@@ -286,20 +356,20 @@ def activate(tenant_id, plan_id=None, note="Activated"):
         conn.close()
 
 
-def apply_paid(tenant_id, plan_id, note="Payment"):
+def apply_paid(tenant_id, plan_id, note="Payment", quote=None):
     current = access(tenant_id)
     if current.get("allowed") and current.get("status") in ("active", "grace"):
-        return extend(tenant_id, note=note, plan_id=plan_id)
-    return activate(tenant_id, plan_id, note=note)
+        return extend(tenant_id, note=note, plan_id=plan_id, quote=quote)
+    return activate(tenant_id, plan_id, note=note, quote=quote)
 
 
-def extend(tenant_id, note="Extended", plan_id=None):
+def extend(tenant_id, note="Extended", plan_id=None, quote=None):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
         cur.execute(
             """
-            SELECT s.*, p.duration_days
+            SELECT s.*, IFNULL(s.purchased_duration_days, p.duration_days) AS duration_days
             FROM subscriptions s
             JOIN subscription_plans p ON p.id = s.plan_id
             WHERE s.tenant_id=%s
@@ -311,14 +381,16 @@ def extend(tenant_id, note="Extended", plan_id=None):
         if not sub:
             raise ValueError("No subscription to extend.")
         if plan_id:
-            cur.execute("SELECT duration_days FROM subscription_plans WHERE id=%s", (plan_id,))
+            cur.execute("SELECT * FROM subscription_plans WHERE id=%s", (plan_id,))
             plan = cur.fetchone()
             if not plan:
                 raise ValueError("Plan not found.")
-            duration = int(plan["duration_days"])
         else:
-            duration = int(sub["duration_days"])
+            cur.execute("SELECT * FROM subscription_plans WHERE id=%s", (sub["plan_id"],))
+            plan = cur.fetchone()
             plan_id = sub["plan_id"]
+        terms = snapshot_terms_from_plan(plan, quote)
+        duration = terms["purchased_duration_days"]
         today = date.today()
         current_end = sub.get("ends_on") or today
         base = current_end if current_end and current_end > today else today
@@ -331,6 +403,7 @@ def extend(tenant_id, note="Extended", plan_id=None):
             """,
             (plan_id, ends, today, sub["id"]),
         )
+        _write_purchased_terms(cur, sub["id"], terms)
         _add_event(cur, tenant_id, sub["id"], "extend", note)
         conn.commit()
         return get_for_tenant(tenant_id)
@@ -442,18 +515,7 @@ def access(tenant_id):
         cur.execute("SELECT status FROM tenants WHERE id=%s", (tenant_id,))
         tenant = cur.fetchone()
         tenant_status = ((tenant or {}).get("status") or "active").lower()
-        cur.execute(
-            """
-            SELECT s.*, p.code AS plan_code, p.name AS plan_name, p.duration_days,
-                   p.max_users AS included_users, p.allow_pos, p.allow_production, p.allow_services,
-                   p.extra_user_price_paise AS plan_extra_user_price_paise
-            FROM subscriptions s
-            JOIN subscription_plans p ON p.id = s.plan_id
-            WHERE s.tenant_id=%s
-            LIMIT 1
-            """,
-            (tenant_id,),
-        )
+        cur.execute(_SUBSCRIPTION_SELECT, (tenant_id,))
         sub = cur.fetchone()
         if not sub:
             return {

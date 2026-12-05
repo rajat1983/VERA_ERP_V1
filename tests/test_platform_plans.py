@@ -1,0 +1,389 @@
+import sys
+import time
+from decimal import Decimal
+from types import ModuleType
+
+import pytest
+from werkzeug.security import generate_password_hash
+
+if "requests" not in sys.modules:
+    dummy = ModuleType("requests")
+    dummy.get = dummy.post = lambda *args, **kwargs: None
+    sys.modules["requests"] = dummy
+if "bs4" not in sys.modules:
+    dummy_bs4 = ModuleType("bs4")
+    dummy_bs4.BeautifulSoup = object
+    sys.modules["bs4"] = dummy_bs4
+
+from app import app
+from db import get_db_connection
+from models import platform_billing_model, subscription_model, tenant_model
+from utils.entitlements import from_access
+from utils.plan_validate import parse_plan_form, rupees_to_paise
+from utils.razorpay import quote_plan
+from utils.schema import ensure_schema
+from utils.test_db import assert_test_database
+
+PLATFORM_EMAIL = "platform-plans-test@vera.local"
+SHOP_CODE = "PLNTST"
+PLAN_CODE = "Q12"
+
+
+def _conn():
+    return get_db_connection()
+
+
+def _cleanup():
+    assert_test_database()
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT id FROM tenants WHERE shop_code=%s", (SHOP_CODE,))
+        ids = [row["id"] for row in cur.fetchall()]
+        if ids:
+            fmt = ",".join(["%s"] * len(ids))
+            for table in (
+                "subscription_events",
+                "platform_payments",
+                "platform_invoices",
+                "platform_orders",
+                "subscriptions",
+                "users",
+                "company",
+                "product_units",
+            ):
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME=%s
+                    """,
+                    (table,),
+                )
+                if cur.fetchone()["c"]:
+                    cur.execute(f"DELETE FROM `{table}` WHERE tenant_id IN ({fmt})", ids)
+            cur.execute("DELETE FROM tenants WHERE shop_code=%s", (SHOP_CODE,))
+        cur.execute("DELETE FROM platform_users WHERE email=%s", (PLATFORM_EMAIL,))
+        cur.execute("DELETE FROM platform_orders WHERE gateway_order_id LIKE 'order_plan_test%%'")
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _q12():
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT * FROM subscription_plans WHERE code=%s", (PLAN_CODE,))
+        return cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _restore_q12(snapshot):
+    if not snapshot:
+        return
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            UPDATE subscription_plans
+            SET name=%s, duration_days=%s, price_paise=%s, gst_rate=%s, max_users=%s,
+                is_public=%s, is_active=%s, allow_pos=%s, allow_production=%s,
+                allow_services=%s, extra_user_price_paise=%s
+            WHERE id=%s
+            """,
+            (
+                snapshot["name"],
+                snapshot["duration_days"],
+                snapshot["price_paise"],
+                snapshot["gst_rate"],
+                snapshot["max_users"],
+                snapshot["is_public"],
+                snapshot["is_active"],
+                snapshot["allow_pos"],
+                snapshot["allow_production"],
+                snapshot["allow_services"],
+                snapshot["extra_user_price_paise"] or 0,
+                snapshot["id"],
+            ),
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _platform_user():
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO platform_users (email, username, password_hash, full_name, is_active)
+            VALUES (%s, %s, %s, %s, 1)
+            """,
+            (PLATFORM_EMAIL, "planplat", generate_password_hash("plans-test-pass"), "Plans Tester"),
+        )
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        cur.close()
+        conn.close()
+
+
+@pytest.fixture
+def env(monkeypatch):
+    monkeypatch.setenv("VERA_AUTH", "1")
+    ensure_schema()
+    _cleanup()
+    snapshot = _q12()
+    user_id = _platform_user()
+    yield {"user_id": user_id, "plan": snapshot}
+    _restore_q12(snapshot)
+    _cleanup()
+
+
+def _client():
+    return app.test_client()
+
+
+def _platform_session(client, user_id):
+    with client.session_transaction() as sess:
+        sess["platform_user_id"] = user_id
+        sess["_csrf"] = "tok"
+        sess["_last_seen"] = time.time()
+
+
+def _payload(plan, **overrides):
+    data = {
+        "name": plan["name"],
+        "duration_days": str(plan["duration_days"]),
+        "price_rupees": "%.2f" % (int(plan["price_paise"]) / 100.0),
+        "gst_rate": str(plan["gst_rate"]),
+        "max_users": str(plan["max_users"]),
+        "extra_user_price_rupees": "%.2f" % (int(plan["extra_user_price_paise"] or 0) / 100.0),
+        "csrf_token": "tok",
+    }
+    if plan.get("allow_pos"):
+        data["allow_pos"] = "1"
+    if plan.get("allow_production"):
+        data["allow_production"] = "1"
+    if plan.get("allow_services"):
+        data["allow_services"] = "1"
+    if plan.get("is_public"):
+        data["is_public"] = "1"
+    if plan.get("is_active"):
+        data["is_active"] = "1"
+    data.update(overrides)
+    return data
+
+
+def test_valid_plan_update_and_paise_precision(env):
+    plan = env["plan"]
+    client = _client()
+    _platform_session(client, env["user_id"])
+    resp = client.post(
+        "/platform/plans/%s" % plan["id"],
+        data=_payload(plan, name="Twelve months+", price_rupees="9000.50", extra_user_price_rupees="800.25"),
+        follow_redirects=False,
+    )
+    assert resp.status_code in (302, 303)
+    saved = subscription_model.get_plan(plan["id"])
+    assert saved["name"] == "Twelve months+"
+    assert saved["code"] == PLAN_CODE
+    assert int(saved["price_paise"]) == 900050
+    assert int(saved["extra_user_price_paise"]) == 80025
+
+
+def test_unchanged_plan_submission(env):
+    plan = env["plan"]
+    client = _client()
+    _platform_session(client, env["user_id"])
+    resp = client.post(
+        "/platform/plans/%s" % plan["id"],
+        data=_payload(plan),
+        follow_redirects=False,
+    )
+    assert resp.status_code in (302, 303)
+    saved = subscription_model.get_plan(plan["id"])
+    assert saved["name"] == plan["name"]
+    assert saved["code"] == PLAN_CODE
+
+
+def test_blank_and_invalid_names(env):
+    plan = env["plan"]
+    client = _client()
+    _platform_session(client, env["user_id"])
+    blank = client.post("/platform/plans/%s" % plan["id"], data=_payload(plan, name="   "), follow_redirects=False)
+    assert blank.status_code == 200
+    assert b"Plan name is required" in blank.get_data()
+    long_name = "N" * 81
+    too_long = client.post("/platform/plans/%s" % plan["id"], data=_payload(plan, name=long_name), follow_redirects=False)
+    assert too_long.status_code == 200
+    assert b"80 characters" in too_long.get_data()
+    assert subscription_model.get_plan(plan["id"])["name"] == plan["name"]
+
+
+def test_invalid_duration_gst_price_users(env):
+    plan = env["plan"]
+    client = _client()
+    _platform_session(client, env["user_id"])
+    duration = client.post("/platform/plans/%s" % plan["id"], data=_payload(plan, duration_days="0"), follow_redirects=False)
+    assert b"between 1 and 3650" in duration.get_data()
+    gst = client.post("/platform/plans/%s" % plan["id"], data=_payload(plan, gst_rate="120"), follow_redirects=False)
+    assert b"GST rate must be between 0 and 100" in gst.get_data()
+    price = client.post("/platform/plans/%s" % plan["id"], data=_payload(plan, price_rupees="-1"), follow_redirects=False)
+    assert b"cannot be negative" in price.get_data()
+    users = client.post("/platform/plans/%s" % plan["id"], data=_payload(plan, max_users="0"), follow_redirects=False)
+    assert b"Included users" in users.get_data()
+
+
+def test_nan_infinity_and_excessive_numeric_inputs():
+    with pytest.raises(ValueError):
+        parse_plan_form({"name": "X", "duration_days": "NaN", "price_rupees": "1", "gst_rate": "18", "max_users": "5", "extra_user_price_rupees": "0"})
+    with pytest.raises(ValueError):
+        parse_plan_form({"name": "X", "duration_days": "90", "price_rupees": "Infinity", "gst_rate": "18", "max_users": "5", "extra_user_price_rupees": "0"})
+    with pytest.raises(ValueError):
+        rupees_to_paise("1e20", "Price")
+    with pytest.raises(ValueError):
+        parse_plan_form({"name": "X", "duration_days": "99999", "price_rupees": "1", "gst_rate": "18", "max_users": "5", "extra_user_price_rupees": "0"})
+    with pytest.raises(ValueError):
+        parse_plan_form({"name": "X", "duration_days": "90", "price_rupees": "1", "gst_rate": "nan", "max_users": "5", "extra_user_price_rupees": "0"})
+
+
+def test_extra_user_pricing(env):
+    plan = env["plan"]
+    payload = parse_plan_form(_payload(plan, extra_user_price_rupees="123.45"))
+    assert payload["extra_user_price_paise"] == 12345
+    with pytest.raises(ValueError):
+        parse_plan_form(_payload(plan, extra_user_price_rupees="-5"))
+
+
+def test_form_preservation_after_validation_error(env):
+    plan = env["plan"]
+    client = _client()
+    _platform_session(client, env["user_id"])
+    resp = client.post(
+        "/platform/plans/%s" % plan["id"],
+        data=_payload(plan, name="Kept Name", duration_days="0", price_rupees="12.34"),
+        follow_redirects=False,
+    )
+    body = resp.get_data(as_text=True)
+    assert resp.status_code == 200
+    assert "Kept Name" in body
+    assert 'value="12.34"' in body
+    assert "Plan name is required" not in body
+
+
+def test_existing_subscription_keeps_purchased_terms(env):
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    subscription_model.activate(tenant["id"], plan["id"])
+    before = subscription_model.access(tenant["id"])
+    assert before["allowed"] is True
+    assert before["status"] == "active"
+    ends = before["ends_on"]
+    subscription_model.update_plan(
+        plan["id"],
+        parse_plan_form(
+            _payload(
+                plan,
+                max_users="2",
+                duration_days="30",
+                extra_user_price_rupees="1.00",
+                allow_pos="",
+                allow_production="",
+                allow_services="",
+            )
+        ),
+    )
+    after = subscription_model.access(tenant["id"])
+    assert after["included_users"] == before["included_users"]
+    assert after["allow_pos"] == before["allow_pos"]
+    assert after["allow_production"] == before["allow_production"]
+    assert after["allow_services"] == before["allow_services"]
+    assert after["ends_on"] == ends
+    assert after["max_users"] == before["max_users"]
+    ents = from_access(after)
+    assert ents["pos"] == bool(before["allow_pos"])
+    catalog = subscription_model.get_plan(plan["id"])
+    assert int(catalog["max_users"]) == 2
+    renewed = subscription_model.extend(tenant["id"], note="renew")
+    assert int(renewed["included_users"]) == 2
+    assert bool(renewed["allow_pos"]) is False
+
+
+def test_payment_quote_survives_plan_edit(env):
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order(
+        "order_plan_test_1",
+        tenant["id"],
+        plan,
+        ex,
+        gst,
+        total,
+    )
+    subscription_model.update_plan(
+        plan["id"],
+        parse_plan_form(_payload(plan, price_rupees="1.00", gst_rate="5", duration_days="10")),
+    )
+    live = subscription_model.get_plan(plan["id"])
+    live_ex, live_gst, live_total = quote_plan(live)
+    assert live_total != total
+    result = platform_billing_model.fulfill(
+        tenant["id"],
+        live,
+        "pay_plan_test_1",
+        "order_plan_test_1",
+        total,
+        source="test",
+    )
+    assert result["duplicate"] is False
+    assert result["total_paise"] == total
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT amount_ex_paise, gst_paise, total_paise, gst_rate FROM platform_invoices WHERE tenant_id=%s",
+            (tenant["id"],),
+        )
+        invoice = cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+    assert int(invoice["amount_ex_paise"]) == ex
+    assert int(invoice["gst_paise"]) == gst
+    assert int(invoice["total_paise"]) == total
+    assert Decimal(str(invoice["gst_rate"])) == Decimal(str(plan["gst_rate"]))
+    access = subscription_model.access(tenant["id"])
+    assert access["status"] == "active"
+    sub = subscription_model.get_for_tenant(tenant["id"])
+    assert int(sub["duration_days"]) == int(plan["duration_days"])
+    dup = platform_billing_model.fulfill(
+        tenant["id"],
+        live,
+        "pay_plan_test_1",
+        "order_plan_test_1",
+        total,
+        source="test",
+    )
+    assert dup["duplicate"] is True
+
+
+def test_tenant_access_and_csrf(env):
+    plan = env["plan"]
+    client = _client()
+    anon = client.get("/platform/plans/%s" % plan["id"], follow_redirects=False)
+    assert anon.status_code in (302, 303)
+    _platform_session(client, env["user_id"])
+    ok = client.get("/platform/plans/%s" % plan["id"], follow_redirects=False)
+    assert ok.status_code == 200
+    denied = client.post("/platform/plans/%s" % plan["id"], data=_payload(plan, csrf_token="bad"), follow_redirects=False)
+    assert denied.status_code == 400
+    listing = client.get("/platform/plans", follow_redirects=False)
+    assert listing.status_code == 200

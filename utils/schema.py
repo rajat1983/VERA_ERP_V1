@@ -1517,6 +1517,34 @@ def _ensure_billing(cur):
             "extra_user_price_paise",
             "extra_user_price_paise INT DEFAULT NULL",
         )
+        _add_column(cur, "subscriptions", "purchased_max_users", "purchased_max_users INT DEFAULT NULL")
+        _add_column(cur, "subscriptions", "purchased_duration_days", "purchased_duration_days INT DEFAULT NULL")
+        _add_column(cur, "subscriptions", "purchased_price_paise", "purchased_price_paise INT DEFAULT NULL")
+        _add_column(
+            cur,
+            "subscriptions",
+            "purchased_gst_rate",
+            "purchased_gst_rate DECIMAL(5,2) DEFAULT NULL",
+        )
+        _add_column(
+            cur,
+            "subscriptions",
+            "purchased_extra_user_price_paise",
+            "purchased_extra_user_price_paise INT DEFAULT NULL",
+        )
+        _add_column(cur, "subscriptions", "purchased_allow_pos", "purchased_allow_pos TINYINT(1) DEFAULT NULL")
+        _add_column(
+            cur,
+            "subscriptions",
+            "purchased_allow_production",
+            "purchased_allow_production TINYINT(1) DEFAULT NULL",
+        )
+        _add_column(
+            cur,
+            "subscriptions",
+            "purchased_allow_services",
+            "purchased_allow_services TINYINT(1) DEFAULT NULL",
+        )
     if not _has_table(cur, "subscription_events"):
         cur.execute(
             """
@@ -1569,6 +1597,29 @@ def _ensure_billing(cur):
                 created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE KEY uq_platform_invoices_no (invoice_no),
                 KEY idx_platform_invoices_tenant (tenant_id)
+            )
+            """
+        )
+    if not _has_table(cur, "platform_orders"):
+        cur.execute(
+            """
+            CREATE TABLE platform_orders (
+                gateway_order_id VARCHAR(80) NOT NULL PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                plan_id INT NOT NULL,
+                amount_ex_paise INT NOT NULL,
+                gst_paise INT NOT NULL,
+                total_paise INT NOT NULL,
+                gst_rate DECIMAL(5,2) NOT NULL,
+                duration_days INT NOT NULL,
+                max_users INT NOT NULL,
+                extra_user_price_paise INT NOT NULL DEFAULT 0,
+                allow_pos TINYINT(1) NOT NULL DEFAULT 1,
+                allow_production TINYINT(1) NOT NULL DEFAULT 1,
+                allow_services TINYINT(1) NOT NULL DEFAULT 1,
+                plan_name VARCHAR(80) NOT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                KEY idx_platform_orders_tenant (tenant_id)
             )
             """
         )
