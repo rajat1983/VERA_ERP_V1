@@ -80,21 +80,20 @@ def list_vendors():
 def add_vendor():
     if request.method == "POST":
         _require_vendor_write("create")
-    vendor_code = vendor_model.generate_vendor_code()
     form = _form_values()
     if request.method != "POST":
-        return render_template("vendor/add.html", vendor_code=vendor_code, form=form)
+        return render_template("vendor/add.html", form=form)
 
     try:
         cleaned = validate_vendor_payload(form)
     except ValueError as ex:
         flash(str(ex), "danger")
-        return render_template("vendor/add.html", vendor_code=vendor_code, form=form)
+        return render_template("vendor/add.html", form=form)
 
     dup = _duplicate_message(cleaned["email"], cleaned["phone"], cleaned["gst_number"])
     if dup:
         flash(dup, "danger")
-        return render_template("vendor/add.html", vendor_code=vendor_code, form=form)
+        return render_template("vendor/add.html", form=form)
 
     try:
         vendor_model.add_vendor(
@@ -111,7 +110,7 @@ def add_vendor():
         )
     except ValueError as ex:
         flash(str(ex), "danger")
-        return render_template("vendor/add.html", vendor_code=vendor_code, form=form)
+        return render_template("vendor/add.html", form=form)
 
     flash("Vendor added successfully.", "success")
     return redirect(url_for("vendor.list_vendors"))

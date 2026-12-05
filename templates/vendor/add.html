@@ -35,11 +35,9 @@
 
                         </label>
 
-                        <input
-                            type="text"
-                            class="form-control"
-                            value="{{ vendor_code }}"
-                            readonly>
+                        <div class="form-control bg-light text-muted">
+                            Vendor code will be generated automatically on save.
+                        </div>
 
                     </div>
 
@@ -78,9 +76,10 @@
                         </label>
 
                         <input
-                            type="text"
+                            type="tel"
                             name="phone"
-                            maxlength="10"
+                            inputmode="tel"
+                            autocomplete="tel"
                             class="form-control"
                             value="{{ form.phone }}"
                             required>

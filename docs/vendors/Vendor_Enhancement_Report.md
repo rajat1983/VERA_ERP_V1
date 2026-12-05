@@ -35,7 +35,7 @@
 | `models/purchase_model.py` | Active-vendor rule on create/update |
 | `utils/ownership.py` | `assert_purchase_vendor()` |
 | `utils/schema.py` | Vendor unique diagnostics; skip index if duplicates |
-| `templates/vendor/add.html` | Form dict, status `active`/`inactive` |
+| `templates/vendor/add.html` | Auto code message; tel phone without maxlength |
 | `templates/vendor/edit.html` | Email and all fields from `form` |
 | `templates/vendor/list.html` | Search `q`, pagination links, delete permission |
 | `static/js/vendor.js` | Safe DOM; debounced search navigation |
@@ -59,25 +59,21 @@ Purchase templates and `static/js/purchase-lookup.js` were not changed.
 3. Re-run schema ensure. When each duplicate group is gone, `uq_vendors_tenant_phone`, `uq_vendors_tenant_email` and `uq_vendors_tenant_gst` are created.
 4. Confirm `vendor_contact_unique_status()` shows `index_present=True` and `status=present` for all three. Until then, uniqueness is serialized by `GET_LOCK`, not by a database unique constraint.
 
+## Add vendor page (`/vendors/add`)
+
+- Phone field is `type="tel"` with `inputmode="tel"` and no `maxlength="10"`, so formatted numbers are not truncated in the browser. Server-side `normalize_phone()` / `validate_vendor_payload()` remain the source of truth.
+- GET no longer calls `generate_vendor_code()`. The page shows “Vendor code will be generated automatically on save.” The stored code is still created in `add_vendor()` with collision retry.
+- Edit and list templates were not changed.
+
 ## Test results (executed)
 
-Targeted (P1):
+Targeted (add page + vendor module):
 
 ```
 DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest \
   tests/test_vendors.py tests/test_purchase_quick_add.py \
   tests/test_product_schema_uniques.py -q
-17 passed in 3.91s
+20 passed in 4.41s
 ```
 
-Relevant suite (vendors, purchase quick-add, product catalogue/uniques/masters, totals):
-
-```
-DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest \
-  tests/test_vendors.py tests/test_purchase_quick_add.py \
-  tests/test_products_catalogue.py tests/test_product_schema_uniques.py \
-  tests/test_product_masters.py tests/test_totals.py -q
-52 passed in 6.52s
-```
-
-Coverage added: formatted vs alphabetic phones; purchase create/update inactive-vendor rules; unique index present vs blocked-by-duplicates diagnostics and post-remediation index creation.
+Coverage for `/vendors/add`: GET does not pre-generate a code; template has no phone `maxlength="10"`; formatted phone saves 10 digits and a `VEN…` code; invalid name/phone/email/GSTIN/PIN/status re-render posted values; duplicate phone/email/GSTIN re-render the form; staff POST is 403.

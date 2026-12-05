@@ -9,6 +9,7 @@ import pytest
 from flask import Flask, g, session
 from werkzeug.exceptions import Forbidden, NotFound
 
+from controllers.vendor_controller import vendor_bp
 from db import get_db_connection
 from models import tenant_model, vendor_model
 from utils.product_validate import parse_page
@@ -21,6 +22,7 @@ CODES = ("VNDA", "VNDB")
 GSTIN_OK = "27AAPFU0939F1ZV"
 _app = Flask(__name__)
 _app.secret_key = "test-vendors"
+_app.register_blueprint(vendor_bp)
 
 
 def _conn():
@@ -608,5 +610,192 @@ def test_vendor_unique_index_clean_vs_duplicate_data(shops):
                 ensure_vendor_contact_uniques(cur)
             cur.close()
             conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_add_page_get_does_not_pregenerate_code(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, _tenant_b = shops
+    monkeypatch.setattr(
+        vendor_model,
+        "generate_vendor_code",
+        lambda: (_ for _ in ()).throw(AssertionError("GET must not pre-generate vendor codes")),
+    )
+    captured = {}
+    monkeypatch.setattr(vc, "render_template", lambda template, **kwargs: captured.update({"template": template, **kwargs}) or "ok")
+    ctx = _ctx(tenant_a["id"], "/vendors/add")
+    try:
+        vc.add_vendor()
+        assert captured["template"] == "vendor/add.html"
+        assert "vendor_code" not in captured
+        assert captured["form"]["name"] == ""
+    finally:
+        ctx.pop()
+
+    html = Path("templates/vendor/add.html").read_text(encoding="utf-8")
+    assert "Vendor code will be generated automatically on save." in html
+    assert 'name="phone"' in html
+    assert 'type="tel"' in html
+    assert 'inputmode="tel"' in html
+    assert "maxlength=\"10\"" not in html
+
+
+def test_add_vendor_success_and_validation_preservation(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone_fmt = "(98" + stamp[:3] + ") " + stamp[3:] + "00"
+    phone_digits = "".join(ch for ch in phone_fmt if ch.isdigit())
+    assert len(phone_digits) == 10
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/add",
+        method="POST",
+        data={
+            "name": "Add Page %s" % stamp,
+            "phone": phone_fmt,
+            "email": "add%s@shop.example" % stamp,
+            "gst_number": GSTIN_OK,
+            "pincode": "560001",
+            "status": "active",
+            "address": "1 Main",
+            "city": "Bengaluru",
+            "state": "KA",
+        },
+    )
+    try:
+        resp = vc.add_vendor()
+        assert resp.status_code == 302
+        rows = vendor_model.search_vendors("Add Page %s" % stamp, active_only=False)
+        assert len(rows) == 1
+        saved = vendor_model.get_vendor_by_id(rows[0]["id"])
+        assert saved["phone"] == phone_digits
+        assert saved["vendor_code"].startswith("VEN")
+        assert saved["email"] == "add%s@shop.example" % stamp
+    finally:
+        ctx.pop()
+
+    captured = {}
+    monkeypatch.setattr(vc, "render_template", lambda template, **kwargs: captured.update(kwargs) or "ok")
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/add",
+        method="POST",
+        data={
+            "name": "",
+            "phone": "123",
+            "email": "bad-email",
+            "gst_number": "ABCDEFGHIJKLMNO",
+            "pincode": "12",
+            "status": "pending",
+            "address": "kept",
+        },
+    )
+    try:
+        vc.add_vendor()
+        assert captured["form"]["address"] == "kept"
+        assert captured["form"]["phone"] == "123"
+        assert captured["form"]["email"] == "bad-email"
+        assert captured["form"]["gst_number"] == "ABCDEFGHIJKLMNO"
+        assert captured["form"]["status"] == "pending"
+        assert vendor_model.get_vendor_count("Add Page %s" % stamp) == 1
+    finally:
+        ctx.pop()
+
+    for field, payload in (
+        ("name", {"name": "", "phone": ("11" + stamp + "0000")[:10]}),
+        ("phone", {"name": "X", "phone": "98abc76543210"}),
+        ("email", {"name": "X", "phone": ("12" + stamp + "0000")[:10], "email": "nope"}),
+        ("gst", {"name": "X", "phone": ("13" + stamp + "0000")[:10], "gst_number": "ABCDEFGHIJKLMNO"}),
+        ("pin", {"name": "X", "phone": ("14" + stamp + "0000")[:10], "pincode": "12ab"}),
+        ("status", {"name": "X", "phone": ("15" + stamp + "0000")[:10], "status": "pending"}),
+    ):
+        ctx = _ctx(tenant_a["id"], "/vendors/add", method="POST", data=payload)
+        try:
+            captured.clear()
+            vc.add_vendor()
+            assert captured.get("form") is not None, field
+        finally:
+            ctx.pop()
+
+
+def test_add_vendor_duplicates_and_staff_forbidden(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone = ("16" + stamp + "0000")[:10]
+    email = "dupadd%s@shop.example" % stamp
+    ctx = _ctx(tenant_a["id"])
+    try:
+        _add("First Add", phone, email=email, gst_number=GSTIN_OK)
+    finally:
+        ctx.pop()
+
+    captured = {}
+    monkeypatch.setattr(vc, "render_template", lambda template, **kwargs: captured.update(kwargs) or "ok")
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/add",
+        method="POST",
+        data={"name": "Second", "phone": phone, "email": "other%s@shop.example" % stamp},
+    )
+    try:
+        vc.add_vendor()
+        assert captured["form"]["name"] == "Second"
+        assert captured["form"]["phone"] == phone
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/add",
+        method="POST",
+        data={
+            "name": "Second",
+            "phone": ("17" + stamp + "0000")[:10],
+            "email": email,
+        },
+    )
+    try:
+        captured.clear()
+        vc.add_vendor()
+        assert captured["form"]["email"] == email
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/add",
+        method="POST",
+        data={
+            "name": "Second",
+            "phone": ("18" + stamp + "0000")[:10],
+            "gst_number": GSTIN_OK,
+        },
+    )
+    try:
+        captured.clear()
+        vc.add_vendor()
+        assert captured["form"]["gst_number"] == GSTIN_OK
+    finally:
+        ctx.pop()
+
+    monkeypatch.setattr(vc, "can", lambda action, module="*": False)
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/add",
+        method="POST",
+        data={"name": "Staff", "phone": ("19" + stamp + "0000")[:10]},
+    )
+    session["role"] = "staff"
+    try:
+        with pytest.raises(Forbidden):
+            vc.add_vendor()
+        assert vendor_model.get_vendor_count("Staff") == 0
     finally:
         ctx.pop()
