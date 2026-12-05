@@ -20,7 +20,7 @@
         <div class="col-md-4">
           <label class="form-label" for="vendor_search">Vendor <span class="text-danger">*</span></label>
           <div class="customer-combobox position-relative">
-            <input type="hidden" name="vendor_id" id="vendor_id" value="{{ selected_vendor.id if selected_vendor else purchase.vendor_id }}" required>
+            <input type="hidden" name="vendor_id" id="vendor_id" value="{{ selected_vendor.id if selected_vendor else (form.get('vendor_id') if form else purchase.vendor_id) }}" required>
             <input type="text" id="vendor_search" class="form-control" placeholder="Search by name or mobile" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="vendor_results" value="{% if selected_vendor %}{{ selected_vendor.name }}{% if selected_vendor.phone %} ({{ selected_vendor.phone }}){% endif %}{% endif %}">
             <div id="vendor_results" class="customer-suggest" hidden role="listbox"></div>
           </div>
@@ -31,11 +31,11 @@
         </div>
         <div class="col-md-5">
           <label class="form-label">Vendor invoice no <span class="text-danger">*</span></label>
-          <input type="text" name="vendor_invoice_no" class="form-control" value="{{ purchase.vendor_invoice_no }}" required>
+          <input type="text" name="vendor_invoice_no" class="form-control" value="{{ form.get('vendor_invoice_no') if form else purchase.vendor_invoice_no }}" required>
         </div>
         <div class="col-md-4">
           <label class="form-label">Purchase date <span class="text-danger">*</span></label>
-          <input type="date" name="purchase_date" class="form-control" value="{{ purchase.purchase_date.strftime('%Y-%m-%d') if purchase.purchase_date else '' }}" required>
+          <input type="date" name="purchase_date" class="form-control" value="{{ form.get('purchase_date') if form else (purchase.purchase_date.strftime('%Y-%m-%d') if purchase.purchase_date else '') }}" required>
         </div>
         <div class="col-md-4">
           <label class="form-label">Default markup %</label>
@@ -82,7 +82,7 @@
         <div class="page-card-title">Discount</div>
         <div class="card-body">
           <label class="form-label">Discount (%)</label>
-          <input type="number" name="discount" id="discount_input" class="form-control" value="{{ purchase.discount or 0 }}" min="0" max="100" step="0.01">
+          <input type="number" name="discount" id="discount_input" class="form-control" value="{{ form.get('discount') if form else (purchase.discount or 0) }}" min="0" max="100" step="0.01">
         </div>
       </div>
     </div>

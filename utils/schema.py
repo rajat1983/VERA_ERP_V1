@@ -9,6 +9,10 @@ VENDOR_CONTACT_UNIQUES = (
     ("email", "uq_vendors_tenant_email"),
     ("gst_number", "uq_vendors_tenant_gst"),
 )
+PURCHASE_INVOICE_UNIQUE = (
+    "uq_purchases_tenant_vendor_invoice",
+    ("tenant_id", "vendor_id", "vendor_invoice_no"),
+)
 
 
 def _has_column(cur, table, column):
@@ -279,7 +283,38 @@ def ensure_schema():
             _add_column(cur, "purchases", "gst_amount", "gst_amount DECIMAL(12,2) NOT NULL DEFAULT 0")
             _add_column(cur, "purchases", "discount_amount", "discount_amount DECIMAL(12,2) NOT NULL DEFAULT 0")
             _add_column(cur, "purchases", "status", "status VARCHAR(20) NOT NULL DEFAULT 'confirmed'")
+            _add_column(cur, "purchases", "vendor_invoice_no", "vendor_invoice_no VARCHAR(80) DEFAULT NULL")
+            _add_column(cur, "purchases", "subtotal", "subtotal DECIMAL(12,2) NOT NULL DEFAULT 0")
             _ensure_status_varchar(cur, "purchases", "status", "confirmed")
+            if _has_column(cur, "purchases", "invoice_no"):
+                cur.execute(
+                    """
+                    UPDATE purchases
+                    SET vendor_invoice_no = invoice_no
+                    WHERE (vendor_invoice_no IS NULL OR TRIM(vendor_invoice_no) = '')
+                      AND invoice_no IS NOT NULL AND TRIM(invoice_no) <> ''
+                    """
+                )
+        if not _has_table(cur, "purchase_items"):
+            cur.execute(
+                """
+                CREATE TABLE purchase_items (
+                    id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    tenant_id INT NOT NULL,
+                    purchase_id INT NOT NULL,
+                    product_id INT NOT NULL,
+                    quantity DECIMAL(12,3) NOT NULL DEFAULT 0,
+                    price DECIMAL(12,2) NOT NULL DEFAULT 0,
+                    line_total DECIMAL(12,2) NOT NULL DEFAULT 0,
+                    tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0,
+                    mrp DECIMAL(12,2) DEFAULT NULL,
+                    selling_price DECIMAL(12,2) DEFAULT NULL,
+                    batch_no VARCHAR(80) DEFAULT NULL,
+                    expiry_date DATE DEFAULT NULL,
+                    KEY idx_purchase_items_parent (tenant_id, purchase_id)
+                )
+                """
+            )
         if _has_table(cur, "purchase_items"):
             _add_column(cur, "purchase_items", "tax_rate", "tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0")
             _add_column(cur, "purchase_items", "mrp", "mrp DECIMAL(12,2) DEFAULT NULL")
@@ -1031,6 +1066,46 @@ def ensure_product_category_uniques(cur):
     return report
 
 
+def ensure_purchase_invoice_uniques(cur):
+    """Tenant-scoped vendor invoice uniqueness. Never delete or merge duplicates."""
+    index_name, columns = PURCHASE_INVOICE_UNIQUE
+    report = {
+        "index_name": index_name,
+        "index_present": False,
+        "status": "missing",
+        "duplicates": [],
+    }
+    if not _has_table(cur, "purchases"):
+        return report
+    for col in columns:
+        if not _has_column(cur, "purchases", col):
+            report["status"] = "waiting_for_columns"
+            return report
+    report["duplicates"] = _duplicate_group_rows(cur, "purchases", columns)
+    created = _ensure_unique_if_clean(
+        cur,
+        "purchases",
+        index_name,
+        columns,
+        on_duplicates=_log_lookup_duplicates,
+    )
+    present = _index_exists(cur, "purchases", index_name)
+    report["index_present"] = bool(present)
+    if present:
+        report["status"] = "present"
+    elif report["duplicates"]:
+        report["status"] = "blocked_by_duplicates"
+    elif not created:
+        report["status"] = "missing"
+    return report
+
+
+def purchase_invoice_uniques_ready(cur):
+    if not _has_table(cur, "purchases"):
+        return False
+    return _index_exists(cur, "purchases", PURCHASE_INVOICE_UNIQUE[0])
+
+
 def vendor_contact_uniques_ready(cur):
     rows = vendor_contact_unique_status(cur)
     return bool(rows) and all(row["index_present"] for row in rows)
@@ -1137,6 +1212,7 @@ def _ensure_safe_tenant_uniques(cur):
         ):
             _drop_index(cur, "pos_sessions", "uq_pos_session_user_day")
     ensure_product_category_uniques(cur)
+    ensure_purchase_invoice_uniques(cur)
 
 
 def _ensure_product_lookups(cur):

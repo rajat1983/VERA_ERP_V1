@@ -68,7 +68,13 @@
           </tr>
         </thead>
         <tbody id="items_table" data-require-batch="{{ '1' if require_batch else '0' }}">
-          {% include "purchases/_line.html" %}
+          {% if items %}
+            {% for item in items %}
+              {% include "purchases/_line.html" %}
+            {% endfor %}
+          {% else %}
+            {% include "purchases/_line.html" %}
+          {% endif %}
         </tbody>
       </table>
     </div>

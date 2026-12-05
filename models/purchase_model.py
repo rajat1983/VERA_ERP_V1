@@ -1,37 +1,159 @@
+from flask import g
+from pymysql.err import IntegrityError
+
 from db import get_db_connection
+from utils.expiry import expiry_status, parse_date
 from utils.ownership import assert_purchase_vendor, bump_stock, record_movement, require_product
+from utils.product_validate import parse_money, parse_qty, parse_tax_rate
+from utils.schema import purchase_invoice_uniques_ready
+from utils.shop_type import requires_batch_expiry
 from utils.tenant import tid
 from utils.totals import calculate_document_totals
 
 
-def _num(value, default=0):
-    if value is None or str(value).strip() == "":
-        return default
-    return float(value)
+def _parse_vendor_id(value):
+    text = "" if value is None else str(value).strip()
+    if not text:
+        raise ValueError("Vendor is required.")
+    try:
+        vendor_id = int(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Vendor is not valid.") from exc
+    if vendor_id <= 0:
+        raise ValueError("Vendor is not valid.")
+    return vendor_id
+
+
+def _parse_product_id(value):
+    text = "" if value is None else str(value).strip()
+    if not text:
+        raise ValueError("Product is required.")
+    try:
+        product_id = int(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Product is not valid.") from exc
+    if product_id <= 0:
+        raise ValueError("Product is not valid.")
+    return product_id
+
+
+def _parse_purchase_date(value):
+    parsed = parse_date(value)
+    if parsed is None:
+        raise ValueError("Purchase date is not valid.")
+    return parsed.isoformat()
+
+
+def _clean_invoice_no(value):
+    invoice = (value or "").strip()
+    if not invoice:
+        raise ValueError("Vendor invoice number is required.")
+    if len(invoice) > 80:
+        raise ValueError("Vendor invoice number cannot exceed 80 characters.")
+    return invoice
+
+
+def _shop_requires_batch():
+    return requires_batch_expiry(getattr(g, "shop_type", None))
+
+
+def _acquire_purchase_lock(cur):
+    lock_name = "vera_purchase_%s" % tid()
+    cur.execute("SELECT GET_LOCK(%s, 10) AS locked", (lock_name,))
+    row = cur.fetchone()
+    if not row or not int(row["locked"]):
+        raise ValueError("Could not save this purchase. Please retry.")
+    return lock_name
+
+
+def _next_purchase_no(cur):
+    cur.execute(
+        """
+        SELECT purchase_no FROM purchases
+        WHERE tenant_id=%s AND purchase_no LIKE %s
+        ORDER BY purchase_no DESC
+        LIMIT 1
+        FOR UPDATE
+        """,
+        (tid(), "PUR%"),
+    )
+    row = cur.fetchone()
+    if row and row["purchase_no"]:
+        digits = "".join(ch for ch in str(row["purchase_no"]) if ch.isdigit())
+        last_seq = int(digits[-6:]) if digits else 0
+        next_seq = last_seq + 1
+    else:
+        next_seq = 1
+    return "PUR%06d" % next_seq
+
+
+def _allocate_purchase_no(cur, requested=None):
+    requested = (requested or "").strip()
+    if requested:
+        cur.execute(
+            "SELECT id FROM purchases WHERE tenant_id=%s AND purchase_no=%s LIMIT 1",
+            (tid(), requested),
+        )
+        if not cur.fetchone():
+            return requested
+    return _next_purchase_no(cur)
+
+
+def _assert_invoice_unique(cur, vendor_id, vendor_invoice_no, exclude_purchase_id=None):
+    query = """
+        SELECT id FROM purchases
+        WHERE tenant_id=%s AND vendor_id=%s AND vendor_invoice_no=%s
+    """
+    params = [tid(), vendor_id, vendor_invoice_no]
+    if exclude_purchase_id is not None:
+        query += " AND id<>%s"
+        params.append(exclude_purchase_id)
+    query += " LIMIT 1"
+    cur.execute(query, tuple(params))
+    if cur.fetchone():
+        raise ValueError("This Vendor Invoice Number already exists.")
 
 
 def _prepare_purchase_item(cur, item):
-    prod = require_product(cur, item["product_id"])
-    cost = _num(item.get("price"), 0)
-    tax = item.get("tax_rate")
-    if tax is None or str(tax).strip() == "":
-        tax = prod["tax_rate"] if prod else 0
-    selling = item.get("selling_price")
-    if selling is None or str(selling).strip() == "":
-        selling = round(cost * 1.10, 2)
+    product_id = _parse_product_id(item.get("product_id"))
+    prod = require_product(cur, product_id)
+    qty = parse_qty(item.get("qty"), "Quantity", required=True)
+    if qty <= 0:
+        raise ValueError("Each line needs a quantity greater than zero.")
+    cost = parse_money(item.get("price"), "Purchase price", required=True)
+    tax_raw = item.get("tax_rate")
+    if tax_raw is None or str(tax_raw).strip() == "":
+        tax = parse_tax_rate(prod.get("tax_rate") if prod else 0, "GST %")
     else:
-        selling = _num(selling, 0)
-    mrp = item.get("mrp")
-    if mrp is None or str(mrp).strip() == "":
-        mrp = prod.get("mrp") if prod else None
+        tax = parse_tax_rate(tax_raw, "GST %")
+    selling_raw = item.get("selling_price")
+    if selling_raw is None or str(selling_raw).strip() == "":
+        selling = parse_money((cost * 11) / 10, "Selling price")
     else:
-        mrp = _num(mrp, None)
+        selling = parse_money(selling_raw, "Selling price", required=True)
+    mrp_raw = item.get("mrp")
+    if mrp_raw is None or str(mrp_raw).strip() == "":
+        mrp = parse_money(prod.get("mrp"), "MRP", allow_none=True) if prod else None
+    else:
+        mrp = parse_money(mrp_raw, "MRP", allow_none=True)
+    batch_no = (item.get("batch_no") or "").strip() or None
+    expiry = (item.get("expiry_date") or "").strip() or None
+    if expiry:
+        parsed_expiry = parse_date(expiry)
+        if parsed_expiry is None:
+            raise ValueError("Expiry date is not valid.")
+        expiry = parsed_expiry.isoformat()
+        if expiry_status(expiry) == "expired":
+            raise ValueError("Expiry date cannot be earlier than today. That product cannot be added.")
+    if _shop_requires_batch() and (not batch_no or not expiry):
+        raise ValueError("Batch number and expiry date are required for medicine shops.")
+    item["product_id"] = product_id
+    item["qty"] = qty
     item["price"] = cost
-    item["tax_rate"] = _num(tax, 0)
+    item["tax_rate"] = tax
     item["selling_price"] = selling
     item["mrp"] = mrp
-    item["batch_no"] = (item.get("batch_no") or "").strip() or None
-    expiry = (item.get("expiry_date") or "").strip() or None
+    item["batch_no"] = batch_no
     item["expiry_date"] = expiry
     return item
 
@@ -91,27 +213,41 @@ def _sync_product_from_purchase_line(cur, item):
         ),
     )
 
+
+def _prepare_lines_and_totals(cur, items, discount):
+    if not items:
+        raise ValueError("Please add at least one product.")
+    prepared = []
+    for raw in items:
+        prepared.append(_prepare_purchase_item(cur, dict(raw)))
+    totals = calculate_document_totals(prepared, discount, inclusive_line_total=True)
+    return prepared, totals
+
+
 def create_purchase(
     purchase_no,
     vendor_id,
     vendor_invoice_no,
     purchase_date,
     items,
-    discount=0
+    discount=0,
 ):
+    vendor_id = _parse_vendor_id(vendor_id)
+    vendor_invoice_no = _clean_invoice_no(vendor_invoice_no)
+    purchase_date = _parse_purchase_date(purchase_date)
 
     conn = get_db_connection()
     cur = conn.cursor()
-
+    lock_name = None
     try:
-
+        lock_name = _acquire_purchase_lock(cur)
         assert_purchase_vendor(cur, vendor_id)
-        for item in items:
-            _prepare_purchase_item(cur, item)
+        prepared, totals = _prepare_lines_and_totals(cur, items, discount)
+        _assert_invoice_unique(cur, vendor_id, vendor_invoice_no)
+        purchase_no = _allocate_purchase_no(cur, purchase_no)
 
-        totals = calculate_document_totals(items, discount, inclusive_line_total=True)
-
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO purchases
             (
                 tenant_id,
@@ -130,53 +266,53 @@ def create_purchase(
             (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'confirmed'
             )
-        """, (
-            tid(),
-            purchase_no,
-            vendor_id,
-            vendor_invoice_no,
-            purchase_date,
-            totals["discount_percent"],
-            totals["discount_amount"],
-            totals["gst_amount"],
-            totals["subtotal"],
-            totals["grand_total"]
-        ))
-
+            """,
+            (
+                tid(),
+                purchase_no,
+                vendor_id,
+                vendor_invoice_no,
+                purchase_date,
+                totals["discount_percent"],
+                totals["discount_amount"],
+                totals["gst_amount"],
+                totals["subtotal"],
+                totals["grand_total"],
+            ),
+        )
         purchase_id = cur.lastrowid
 
-        for item in items:
-
+        for item in prepared:
             _insert_purchase_item(cur, purchase_id, item)
             _sync_product_from_purchase_line(cur, item)
-
-        for item in items:
             bump_stock(cur, item["product_id"], item["qty"])
             record_movement(
                 cur, item["product_id"], "purchase", item["qty"], purchase_id, "purchase"
             )
 
         conn.commit()
-
         return purchase_id
-
-    except Exception as e:
-
+    except Exception as exc:
         conn.rollback()
-        raise e
-
+        if isinstance(exc, IntegrityError):
+            raise ValueError("This purchase could not be saved because a number or invoice is already used.") from exc
+        raise
     finally:
-
+        if lock_name:
+            try:
+                cur.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
+            except Exception:
+                pass
         cur.close()
         conn.close()
 
-def get_all_purchases(search="", limit=10, offset=0):
 
+def get_all_purchases(search="", limit=10, offset=0):
     conn = get_db_connection()
     cur = conn.cursor()
     like = f"%{search}%"
-
-    cur.execute("""
+    cur.execute(
+        """
         SELECT p.*,
                v.name AS vendor_name
         FROM purchases p
@@ -187,13 +323,12 @@ def get_all_purchases(search="", limit=10, offset=0):
            OR v.name LIKE %s)
         ORDER BY p.id DESC
         LIMIT %s OFFSET %s
-    """, (tid(), like, like, like, limit, offset))
-
+        """,
+        (tid(), like, like, like, limit, offset),
+    )
     purchases = cur.fetchall()
-
     cur.close()
     conn.close()
-
     return purchases
 
 
@@ -201,7 +336,8 @@ def get_purchase_count(search=""):
     conn = get_db_connection()
     cur = conn.cursor()
     like = f"%{search}%"
-    cur.execute("""
+    cur.execute(
+        """
         SELECT COUNT(*) AS total
         FROM purchases p
         JOIN vendors v ON p.vendor_id = v.id AND v.tenant_id = p.tenant_id
@@ -209,7 +345,9 @@ def get_purchase_count(search=""):
           AND (p.purchase_no LIKE %s
            OR p.vendor_invoice_no LIKE %s
            OR v.name LIKE %s)
-    """, (tid(), like, like, like))
+        """,
+        (tid(), like, like, like),
+    )
     total = cur.fetchone()["total"]
     cur.close()
     conn.close()
@@ -217,39 +355,36 @@ def get_purchase_count(search=""):
 
 
 def get_purchase_by_id(purchase_id):
-
     conn = get_db_connection()
     cur = conn.cursor()
-
-    # Purchase Header
-    cur.execute("""
+    cur.execute(
+        """
         SELECT p.*, v.name AS vendor_name
         FROM purchases p
         JOIN vendors v ON p.vendor_id = v.id AND v.tenant_id = p.tenant_id
         WHERE p.id = %s AND p.tenant_id = %s
-    """, (purchase_id, tid()))
-
+        """,
+        (purchase_id, tid()),
+    )
     purchase = cur.fetchone()
-
-    # Purchase Items
-    cur.execute("""
+    cur.execute(
+        """
         SELECT pi.*, pr.name AS product_name
         FROM purchase_items pi
         JOIN products pr ON pi.product_id = pr.id AND pr.tenant_id = pi.tenant_id
         WHERE pi.purchase_id = %s AND pi.tenant_id = %s
-    """, (purchase_id, tid()))
-
+        """,
+        (purchase_id, tid()),
+    )
     items = cur.fetchall()
-
     cur.close()
     conn.close()
-
     return purchase, items
-def delete_purchase(purchase_id):
 
+
+def delete_purchase(purchase_id):
     conn = get_db_connection()
     cur = conn.cursor()
-
     try:
         cur.execute(
             "SELECT id, status FROM purchases WHERE id=%s AND tenant_id=%s FOR UPDATE",
@@ -258,7 +393,6 @@ def delete_purchase(purchase_id):
         purchase = cur.fetchone()
         if not purchase:
             raise ValueError("Purchase not found.")
-
         cur.execute(
             """
             SELECT product_id, quantity
@@ -268,7 +402,6 @@ def delete_purchase(purchase_id):
             (purchase_id, tid()),
         )
         items = cur.fetchall()
-
         for item in items:
             bump_stock(cur, item["product_id"], -item["quantity"])
             record_movement(
@@ -279,7 +412,6 @@ def delete_purchase(purchase_id):
                 purchase_id,
                 "purchase_delete",
             )
-
         cur.execute(
             "DELETE FROM purchase_items WHERE purchase_id = %s AND tenant_id = %s",
             (purchase_id, tid()),
@@ -287,55 +419,41 @@ def delete_purchase(purchase_id):
         cur.execute("DELETE FROM purchases WHERE id = %s AND tenant_id = %s", (purchase_id, tid()))
         if cur.rowcount == 0:
             raise ValueError("Purchase not found.")
-
         conn.commit()
-
-    except Exception as e:
+    except Exception as exc:
         conn.rollback()
-        raise e
-
+        raise exc
     finally:
         cur.close()
         conn.close()
+
+
 def generate_purchase_number():
-
     conn = get_db_connection()
     cur = conn.cursor()
-
-    cur.execute("""
-        SELECT MAX(id) AS last_id
-        FROM purchases
-        WHERE tenant_id=%s
-    """, (tid(),))
-
-    row = cur.fetchone()
-
-    next_id = 1
-
-    if row and row["last_id"]:
-        next_id = row["last_id"] + 1
-
-    purchase_no = f"PUR{next_id:06d}"
-
-    cur.close()
-    conn.close()
-
-    return purchase_no
-# ==========================================
-# Check Duplicate Vendor Invoice
-# ==========================================
-
-def purchase_invoice_exists(
-    vendor_id,
-    vendor_invoice_no,
-    exclude_purchase_id=None
-):
-
-    conn = get_db_connection()
-    cur = conn.cursor()
-
+    lock_name = None
     try:
+        lock_name = _acquire_purchase_lock(cur)
+        return _next_purchase_no(cur)
+    finally:
+        if lock_name:
+            try:
+                cur.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
+            except Exception:
+                pass
+        cur.close()
+        conn.close()
 
+
+def purchase_invoice_exists(vendor_id, vendor_invoice_no, exclude_purchase_id=None):
+    try:
+        vendor_id = _parse_vendor_id(vendor_id)
+        vendor_invoice_no = _clean_invoice_no(vendor_invoice_no)
+    except ValueError:
+        return False
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
         query = """
             SELECT id
             FROM purchases
@@ -343,50 +461,45 @@ def purchase_invoice_exists(
               AND vendor_id = %s
               AND vendor_invoice_no = %s
         """
-
-        params = [
-            tid(),
-            vendor_id,
-            vendor_invoice_no
-        ]
-
-        # Ignore current purchase while editing
+        params = [tid(), vendor_id, vendor_invoice_no]
         if exclude_purchase_id is not None:
-
             query += " AND id <> %s"
-
             params.append(exclude_purchase_id)
-
         query += " LIMIT 1"
-
-        cur.execute(
-            query,
-            tuple(params)
-        )
-
-        purchase = cur.fetchone()
-
-        return purchase is not None
-
+        cur.execute(query, tuple(params))
+        return cur.fetchone() is not None
     finally:
-
         cur.close()
         conn.close()
-        
+
+
+def invoice_unique_index_ready():
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        return purchase_invoice_uniques_ready(cur)
+    finally:
+        cur.close()
+        conn.close()
+
+
 def update_purchase(
     purchase_id,
     vendor_id,
     vendor_invoice_no,
     purchase_date,
     items,
-    discount=0
+    discount=0,
 ):
+    vendor_id = _parse_vendor_id(vendor_id)
+    vendor_invoice_no = _clean_invoice_no(vendor_invoice_no)
+    purchase_date = _parse_purchase_date(purchase_date)
 
     conn = get_db_connection()
     cur = conn.cursor()
-
+    lock_name = None
     try:
-
+        lock_name = _acquire_purchase_lock(cur)
         cur.execute(
             "SELECT status, vendor_id FROM purchases WHERE id=%s AND tenant_id=%s FOR UPDATE",
             (purchase_id, tid()),
@@ -398,94 +511,89 @@ def update_purchase(
             raise ValueError("Cancelled purchase cannot be edited.")
 
         assert_purchase_vendor(cur, vendor_id, existing.get("vendor_id"))
+        prepared, totals = _prepare_lines_and_totals(cur, items, discount)
+        _assert_invoice_unique(cur, vendor_id, vendor_invoice_no, exclude_purchase_id=purchase_id)
 
-        cur.execute("""
-            SELECT
-                product_id,
-                quantity
+        cur.execute(
+            """
+            SELECT product_id, quantity
             FROM purchase_items
             WHERE purchase_id = %s AND tenant_id = %s
-        """, (purchase_id, tid()))
-
+            """,
+            (purchase_id, tid()),
+        )
         old_items = cur.fetchall()
-
         for item in old_items:
             bump_stock(cur, item["product_id"], -item["quantity"])
+            record_movement(
+                cur,
+                item["product_id"],
+                "purchase_edit",
+                -item["quantity"],
+                purchase_id,
+                "purchase",
+                "edit reversal",
+            )
 
-        cur.execute("""
-            DELETE
-            FROM purchase_items
-            WHERE purchase_id = %s AND tenant_id = %s
-        """, (purchase_id, tid()))
+        cur.execute(
+            "DELETE FROM purchase_items WHERE purchase_id = %s AND tenant_id = %s",
+            (purchase_id, tid()),
+        )
 
-        cur.execute("""
+        cur.execute(
+            """
             UPDATE purchases
             SET
                 vendor_id = %s,
                 vendor_invoice_no = %s,
-                purchase_date = %s
-            WHERE id = %s AND tenant_id = %s
-        """, (
-            vendor_id,
-            vendor_invoice_no,
-            purchase_date,
-            purchase_id,
-            tid(),
-        ))
-
-        # -----------------------------------------
-        # Insert Updated Purchase Items
-        # -----------------------------------------
-
-        for item in items:
-
-            line_total = item["qty"] * item["price"]
-
-            item["line_total"] = line_total
-            _prepare_purchase_item(cur, item)
-            _insert_purchase_item(cur, purchase_id, item)
-            _sync_product_from_purchase_line(cur, item)
-
-            bump_stock(cur, item["product_id"], item["qty"])
-            record_movement(
-                cur, item["product_id"], "purchase_edit", item["qty"], purchase_id, "purchase"
-            )
-
-        # -----------------------------------------
-        # Update Purchase Total
-        # -----------------------------------------
-
-        totals = calculate_document_totals(items, discount, inclusive_line_total=True)
-
-        cur.execute("""
-            UPDATE purchases
-            SET
+                purchase_date = %s,
                 subtotal = %s,
                 discount = %s,
                 discount_amount = %s,
                 gst_amount = %s,
                 total_amount = %s
             WHERE id = %s AND tenant_id = %s
-        """, (
-            totals["subtotal"],
-            totals["discount_percent"],
-            totals["discount_amount"],
-            totals["gst_amount"],
-            totals["grand_total"],
-            purchase_id,
-            tid(),
-        ))
+            """,
+            (
+                vendor_id,
+                vendor_invoice_no,
+                purchase_date,
+                totals["subtotal"],
+                totals["discount_percent"],
+                totals["discount_amount"],
+                totals["gst_amount"],
+                totals["grand_total"],
+                purchase_id,
+                tid(),
+            ),
+        )
+
+        for item in prepared:
+            _insert_purchase_item(cur, purchase_id, item)
+            _sync_product_from_purchase_line(cur, item)
+            bump_stock(cur, item["product_id"], item["qty"])
+            record_movement(
+                cur,
+                item["product_id"],
+                "purchase_edit",
+                item["qty"],
+                purchase_id,
+                "purchase",
+                "edit replacement",
+            )
 
         conn.commit()
-
         return True
-
-    except Exception as e:
-
+    except Exception as exc:
         conn.rollback()
-        raise e
-
+        if isinstance(exc, IntegrityError):
+            raise ValueError("This purchase could not be saved because a number or invoice is already used.") from exc
+        raise
     finally:
-
+        if lock_name:
+            try:
+                cur.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
+            except Exception:
+                pass
         cur.close()
         conn.close()
