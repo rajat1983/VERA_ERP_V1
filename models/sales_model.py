@@ -1,6 +1,6 @@
 import re
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from db import get_db_connection
 from utils.dashboard_finance import unit_cost_on_invoice_edit
@@ -47,16 +47,23 @@ def _parse_sale_date(value):
 def _parse_sale_qty(value):
     """Sales-only: reject more than 3 decimal places instead of rounding."""
     qty = parse_decimal(value, "Quantity", required=True, places=None)
+    if qty is None or not qty.is_finite():
+        raise ValueError("Quantity must be a finite number.")
     if qty < 0:
         raise ValueError("Quantity cannot be negative.")
-    if qty != qty.quantize(QTY):
-        raise ValueError("Quantity cannot have more than 3 decimal places.")
-    qty = qty.quantize(QTY)
-    if qty <= 0:
-        raise ValueError("Quantity must be greater than zero.")
     if qty > QTY_MAX:
         raise ValueError("Quantity cannot exceed %s." % QTY_MAX)
-    return qty
+    if qty <= 0:
+        raise ValueError("Quantity must be greater than zero.")
+    exponent = qty.normalize().as_tuple().exponent
+    if not isinstance(exponent, int):
+        raise ValueError("Quantity must be a finite number.")
+    if exponent < -3:
+        raise ValueError("Quantity cannot have more than 3 decimal places.")
+    try:
+        return qty.quantize(QTY)
+    except InvalidOperation as exc:
+        raise ValueError("Quantity cannot exceed %s." % QTY_MAX) from exc
 
 
 def _normalize_sale_items(items):

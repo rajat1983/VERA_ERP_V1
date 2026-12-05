@@ -342,6 +342,29 @@ def test_duplicate_product_ids_canonicalized(shops):
         ctx.pop()
 
 
+def test_parse_sale_qty_rejects_over_max_and_extreme_exponents():
+    from utils.product_validate import QTY_MAX
+
+    parse = sales_model._parse_sale_qty
+    assert parse("1") == Decimal("1.000")
+    assert parse("1.2") == Decimal("1.200")
+    assert parse("1.25") == Decimal("1.250")
+    assert parse("1.234") == Decimal("1.234")
+    over_max = QTY_MAX + Decimal("0.001")
+    with pytest.raises(ValueError, match="cannot exceed"):
+        parse(str(over_max))
+    with pytest.raises(ValueError, match="cannot exceed"):
+        parse("1000000000")
+    with pytest.raises(ValueError, match="cannot exceed"):
+        parse("1e50")
+    with pytest.raises(ValueError):
+        parse("1e999999")
+    with pytest.raises(ValueError):
+        parse("1e-999999")
+    with pytest.raises(ValueError, match="3 decimal places"):
+        parse("1.2345")
+
+
 def test_quantity_decimal_places_accepted_and_rejected(shops):
     tenant_a, _tenant_b = shops
     stamp = str(int(time.time()))[-6:]
