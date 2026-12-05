@@ -3,7 +3,7 @@
 **Scope:** `/purchases` add, edit, view, list, cancel.  
 **Branch:** `VERA_ERP_V4`  
 **Date:** 5 December 2026  
-**Status:** Listed P1 calculation, stock, validation, uniqueness, P2 form/pagination, and `/purchases/add` eligibility items are resolved.
+**Status:** Listed P1 calculation, stock, validation, uniqueness, P2 form/pagination, `/purchases/add` eligibility, and `/purchases/view` display items are resolved.
 
 ## Findings
 
@@ -22,6 +22,8 @@
 | A-3 | High | Service products could receive physical purchase stock movements. |
 | A-4 | Medium | Purchase Quick Add Product could set opening stock, duplicating the later purchase quantity. |
 | A-5 | Medium | Add Purchase product search always sent `include_inactive=1`. |
+| V-1 | High | Historical `purchase_items.line_total` could be GST-exclusive (`qty × price`). The view showed that stored value, so line totals omitted GST even when header `gst_amount` was correct. |
+| V-2 | Medium | View totals showed discount amount only, not discount %. Optional MRP/batch/expiry and Edit-on-cancel were already partly handled. |
 
 ## Fixes
 
@@ -55,10 +57,28 @@ Vendor, invoice number, date, tenant-owned product, quantity (positive, 3 dp), m
 
 Failed Add/Edit re-render submitted header fields and every posted line, including product lookup labels when the product is in the current tenant. Qty inputs allow three decimal places. List pages use `parse_page`, clamp to `1…total_pages`, and keep `q` on pagination links (`urlencode`).
 
+### Purchase view and historical GST line totals
+
+GST remains on the pre-discount line amount. Header `subtotal`, `discount`, `discount_amount`, `gst_amount`, and `total_amount` are not recalculated on view and are not rewritten by migration.
+
+The view always renders a GST-inclusive line total via `purchase_inclusive_line_total` (`display_line_total`), so exclusive stored `line_total` rows still display correctly.
+
+Idempotent backfill `backfill_exclusive_purchase_line_totals` (from `ensure_schema`):
+
+- Scans `purchase_items`.
+- Updates `line_total` only when it is NULL or equals GST-exclusive `qty × price` and the GST-inclusive amount differs.
+- Skips rows already inclusive and rows that match neither exclusive nor inclusive (those are not overwritten).
+- Does not touch purchase header columns.
+- Logs `updated / scanned / already inclusive / skipped other`. Safe to re-run (`updated=0` when clean).
+
+View presentation: purchase number, date (`dd-mm-yyyy`), status, vendor, vendor invoice, item count, subtotal, discount % and amount, GST, grand total. Lines show product, qty, purchase price, GST %, MRP, selling price, batch, expiry, GST-inclusive line total. Missing optional values show —. Edit is shown only when `can('edit', 'purchase')` and the purchase is not cancelled. Print hides actions (`no-print`) and avoids breaking cards.
+
 ## Files changed
 
 - `models/purchase_model.py`
 - `controllers/purchase_controller.py`
+- `templates/purchases/view.html`
+- `tests/test_totals.py`
 - `models/purchase_cancel.py` (unchanged behaviour; still the cancel path)
 - `utils/totals.py`
 - `utils/schema.py`
@@ -82,12 +102,14 @@ CSRF, permissions, tenant session context, GST calculations, net stock on edit, 
 
 ```text
 DB_HOST=127.0.0.1 DB_PORT=61064 DB_USER=db DB_PASSWORD=db DB_NAME=db
-./venv/bin/python -m pytest tests/test_purchases.py tests/test_purchase_quick_add.py tests/test_totals.py tests/test_product_masters.py tests/test_products_catalogue.py tests/test_product_schema_uniques.py tests/test_vendors.py -q --tb=short
+./venv/bin/python -m pytest tests/test_purchases.py tests/test_totals.py tests/test_purchase_quick_add.py -q --tb=short
 ```
 
-**Result: 79 passed in 17.39s.**
+**Result: 23 passed in 6.04s.**
 
-Coverage includes GST-inclusive create/edit, net stock after partial consumption, inactive product rejected on new purchase, historical inactive product retained on edit, inactive vendor not stored/selected via purchase Quick Add, service products blocked from purchase stock, raw material and finished goods still received, quick-add product with forced zero opening stock then purchase quantity only, failed requests leaving no partial vendor/product/purchase/stock rows, cancel idempotency, tenant isolation, duplicate invoice, purchase-number allocation, medicine batch/expiry, form qty preservation, and page parsing.
+View coverage: same-tenant detail, cross-tenant and missing-id 404, cancelled purchase hides Edit, staff/`can` false hides Edit, optional MRP/batch/expiry, GST-inclusive display when stored `line_total` is exclusive, header totals unchanged, backfill updates exclusive rows then no-ops.
+
+Earlier eligibility/GST suites (`test_purchases.py` plus product/vendor files) last recorded **79 passed in 17.39s**.
 
 `tests/test_phase1_security.py` and `tests/test_tenant_isolation.py` were not used as a pass/fail gate here: several cases still fail on `from app import app` because `requests` is missing in this venv (`ModuleNotFoundError`). That is unrelated to purchase eligibility.
 

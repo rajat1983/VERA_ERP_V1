@@ -407,6 +407,7 @@ def ensure_schema():
         _ensure_pos(cur)
         _ensure_services(cur)
         _ensure_tenants(cur)
+        backfill_exclusive_purchase_line_totals(cur)
 
         conn.commit()
     except Exception:
@@ -1097,6 +1098,70 @@ def ensure_purchase_invoice_uniques(cur):
         report["status"] = "blocked_by_duplicates"
     elif not created:
         report["status"] = "missing"
+    return report
+
+
+def backfill_exclusive_purchase_line_totals(cur):
+    """Rewrite purchase_items.line_total only when it matches GST-exclusive qty × price.
+
+    Header subtotal / GST / discount / grand total are never changed. Rows whose
+    stored line_total is already GST-inclusive, or matches neither exclusive nor
+    inclusive, are left untouched. Safe to run repeatedly.
+    """
+    report = {
+        "status": "skipped",
+        "scanned": 0,
+        "updated": 0,
+        "skipped_already_inclusive": 0,
+        "skipped_other": 0,
+        "updated_ids": [],
+    }
+    if not _has_table(cur, "purchase_items"):
+        report["status"] = "no_table"
+        return report
+    for column in ("quantity", "price", "tax_rate", "line_total"):
+        if not _has_column(cur, "purchase_items", column):
+            report["status"] = "waiting_for_columns"
+            return report
+
+    from utils.totals import exclusive_purchase_line_amount, purchase_inclusive_line_total
+
+    cur.execute(
+        """
+        SELECT id, quantity, price, tax_rate, line_total
+        FROM purchase_items
+        """
+    )
+    rows = cur.fetchall() or []
+    report["scanned"] = len(rows)
+    for row in rows:
+        inclusive = purchase_inclusive_line_total(row["quantity"], row["price"], row.get("tax_rate") or 0)
+        exclusive = exclusive_purchase_line_amount(row["quantity"], row["price"])
+        stored_raw = row.get("line_total")
+        stored = exclusive_purchase_line_amount(1, stored_raw) if stored_raw is not None else None
+        if stored == inclusive:
+            report["skipped_already_inclusive"] += 1
+            continue
+        if stored is None or stored == exclusive:
+            cur.execute(
+                "UPDATE purchase_items SET line_total=%s WHERE id=%s AND line_total<=>%s",
+                (inclusive, row["id"], stored_raw),
+            )
+            if cur.rowcount:
+                report["updated"] += 1
+                if len(report["updated_ids"]) < 100:
+                    report["updated_ids"].append(row["id"])
+            continue
+        report["skipped_other"] += 1
+    report["status"] = "ok"
+    if report["updated"]:
+        _log.info(
+            "Purchase line_total GST backfill updated %s of %s rows (already inclusive=%s, skipped other=%s).",
+            report["updated"],
+            report["scanned"],
+            report["skipped_already_inclusive"],
+            report["skipped_other"],
+        )
     return report
 
 

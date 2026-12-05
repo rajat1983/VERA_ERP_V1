@@ -1,58 +1,68 @@
 {% extends "base.html" %}
-{% block title %}Purchase — VERA ERP{% endblock %}
+{% block title %}Purchase {{ purchase.purchase_no }} — VERA ERP{% endblock %}
 {% block page_title %}Purchases{% endblock %}
+{% block extra_css %}
+<style>
+@media print {
+  .purchase-view-actions { display: none !important; }
+  .purchase-view-card { break-inside: avoid; }
+  .purchase-view-table { font-size: 12px; }
+}
+</style>
+{% endblock %}
 {% block content %}
 
+<div class="text-muted small mb-2 no-print">Purchases <span class="mx-1">›</span> Details</div>
 <div class="page-header">
   <div>
-    <h1>Purchase {{ purchase.purchase_no }}</h1>
-    <p>{{ purchase.vendor_name }} · {{ purchase.vendor_invoice_no }}</p>
+    <h1>{{ purchase.purchase_no or "Purchase" }}</h1>
+    <p>{{ purchase.vendor_name or "—" }}{% if purchase.vendor_invoice_no %} · {{ purchase.vendor_invoice_no }}{% endif %}</p>
   </div>
-  <div class="d-flex gap-2">
+  <div class="d-flex flex-wrap gap-2 purchase-view-actions no-print">
     <a href="{{ url_for('purchase.list_purchases') }}" class="btn btn-outline-secondary">Back</a>
-    {% if purchase.status|lower != 'cancelled' and can('edit', 'purchase') %}
+    {% if can_edit %}
     <a href="{{ url_for('purchase.edit_purchase', id=purchase.id) }}" class="btn btn-outline-primary">Edit</a>
     {% endif %}
-    <button type="button" class="btn btn-primary no-print" onclick="window.print()">Print</button>
+    <button type="button" class="btn btn-primary" onclick="window.print()">Print</button>
   </div>
 </div>
 
 <div class="row g-3 mb-3">
   <div class="col-md-6">
-    <div class="page-card h-100">
+    <div class="page-card h-100 purchase-view-card">
       <div class="page-card-title">Purchase</div>
       <div class="card-body">
-        <div class="dash-highlight"><span>Number</span><strong>{{ purchase.purchase_no }}</strong></div>
-        <div class="dash-highlight"><span>Date</span><strong>{{ purchase.purchase_date }}</strong></div>
+        <div class="dash-highlight"><span>Number</span><strong>{{ purchase.purchase_no or "—" }}</strong></div>
+        <div class="dash-highlight"><span>Date</span><strong>{{ purchase.display_date or purchase.purchase_date or "—" }}</strong></div>
         <div class="dash-highlight">
           <span>Status</span>
-          {% if purchase.status|lower == 'confirmed' %}
+          {% if (purchase.status or "")|lower == 'confirmed' %}
             <span class="badge text-bg-success">Confirmed</span>
-          {% elif purchase.status|lower == 'cancelled' %}
+          {% elif (purchase.status or "")|lower == 'cancelled' %}
             <span class="badge text-bg-secondary">Cancelled</span>
           {% else %}
-            <span class="badge text-bg-warning">{{ purchase.status }}</span>
+            <span class="badge text-bg-warning">{{ purchase.status or "—" }}</span>
           {% endif %}
         </div>
+        <div class="dash-highlight"><span>Items</span><strong>{{ purchase.item_count if purchase.item_count is not none else items|length }}</strong></div>
       </div>
     </div>
   </div>
   <div class="col-md-6">
-    <div class="page-card h-100">
+    <div class="page-card h-100 purchase-view-card">
       <div class="page-card-title">Vendor</div>
       <div class="card-body">
-        <div class="dash-highlight"><span>Name</span><strong>{{ purchase.vendor_name }}</strong></div>
-        <div class="dash-highlight"><span>Invoice</span><strong>{{ purchase.vendor_invoice_no }}</strong></div>
-        <div class="dash-highlight"><span>Lines</span><strong>{{ items|length }}</strong></div>
+        <div class="dash-highlight"><span>Name</span><strong>{{ purchase.vendor_name or "—" }}</strong></div>
+        <div class="dash-highlight"><span>Vendor invoice</span><strong>{{ purchase.vendor_invoice_no or "—" }}</strong></div>
       </div>
     </div>
   </div>
 </div>
 
-<div class="page-card mb-3">
+<div class="page-card mb-3 purchase-view-card">
   <div class="page-card-title">Items</div>
   <div class="table-responsive">
-    <table class="table vera-table align-middle mb-0">
+    <table class="table vera-table align-middle mb-0 purchase-view-table">
       <thead>
         <tr>
           <th>#</th>
@@ -63,7 +73,7 @@
           <th class="text-end">MRP</th>
           <th class="text-end">Selling price</th>
           <th>Batch</th>
-          <th>Exp date</th>
+          <th>Expiry</th>
           <th class="text-end">Line total (incl. GST)</th>
         </tr>
       </thead>
@@ -71,15 +81,15 @@
         {% for item in items %}
         <tr>
           <td>{{ loop.index }}</td>
-          <td>{{ item.product_name }}</td>
-          <td class="text-end">{{ item.quantity }}</td>
-          <td class="text-end">₹ {{ "%.2f"|format(item.price) }}</td>
+          <td>{{ item.product_name or "—" }}</td>
+          <td class="text-end">{{ item.display_qty if item.display_qty is not none else (item.quantity if item.quantity is not none else "—") }}</td>
+          <td class="text-end">{% if item.price is not none %}₹ {{ "%.2f"|format(item.price) }}{% else %}—{% endif %}</td>
           <td class="text-end">{{ "%.2f"|format(item.tax_rate or 0) }}%</td>
           <td class="text-end">{% if item.mrp is not none %}₹ {{ "%.2f"|format(item.mrp) }}{% else %}—{% endif %}</td>
           <td class="text-end">{% if item.selling_price is not none %}₹ {{ "%.2f"|format(item.selling_price) }}{% else %}—{% endif %}</td>
           <td>{{ item.batch_no or "—" }}</td>
           <td>{{ item.expiry_date or "—" }}</td>
-          <td class="text-end">₹ {{ "%.2f"|format(item.line_total if item.line_total is not none else item.quantity * item.price) }}</td>
+          <td class="text-end">₹ {{ "%.2f"|format(item.display_line_total) }}</td>
         </tr>
         {% else %}
         <tr><td colspan="10" class="text-center text-muted py-4">No items.</td></tr>
@@ -90,12 +100,13 @@
 </div>
 
 <div class="row">
-  <div class="col-md-5 offset-md-7">
-    <div class="page-card totals-panel">
+  <div class="col-lg-5 col-md-7 offset-lg-7 offset-md-5">
+    <div class="page-card totals-panel purchase-view-card">
       <div class="page-card-title">Totals</div>
       <table class="table mb-0">
         <tr><th>Subtotal</th><td class="text-end">₹ {{ "%.2f"|format(purchase.subtotal or 0) }}</td></tr>
-        <tr><th>Discount</th><td class="text-end">₹ {{ "%.2f"|format(purchase.discount_amount or 0) }}</td></tr>
+        <tr><th>Discount %</th><td class="text-end">{{ "%.2f"|format(purchase.discount or 0) }}%</td></tr>
+        <tr><th>Discount amount</th><td class="text-end">₹ {{ "%.2f"|format(purchase.discount_amount or 0) }}</td></tr>
         <tr><th>GST</th><td class="text-end">₹ {{ "%.2f"|format(purchase.gst_amount or 0) }}</td></tr>
         <tr class="fw-semibold"><th>Grand total</th><th class="text-end">₹ {{ "%.2f"|format(purchase.total_amount or 0) }}</th></tr>
       </table>

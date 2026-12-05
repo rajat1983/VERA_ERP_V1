@@ -1,6 +1,10 @@
 import pytest
 
-from utils.totals import calculate_document_totals
+from utils.totals import (
+    calculate_document_totals,
+    exclusive_purchase_line_amount,
+    purchase_inclusive_line_total,
+)
 
 
 def test_line_and_gst_percent_discount():
@@ -34,6 +38,8 @@ def test_purchase_line_total_includes_gst():
     totals = calculate_document_totals(items, 0, inclusive_line_total=True)
     assert items[0]["line_gst"] == 5.82
     assert items[0]["line_total"] == 54.32
+    assert float(purchase_inclusive_line_total(1, 48.5, 12)) == 54.32
+    assert float(exclusive_purchase_line_amount(1, 48.5)) == 48.5
     assert totals["subtotal"] == 48.5
     assert totals["gst_amount"] == 5.82
     assert totals["grand_total"] == 54.32

@@ -24,6 +24,19 @@ def _money(value, field="Amount"):
     return _as_decimal(value, field).quantize(_MONEY, rounding=ROUND_HALF_UP)
 
 
+def exclusive_purchase_line_amount(qty, price):
+    line_amount = _as_decimal(qty, "Quantity") * _as_decimal(price, "Price")
+    return _money(line_amount, "Line total")
+
+
+def purchase_inclusive_line_total(qty, price, tax_rate=0):
+    """GST-inclusive line total. GST is on the pre-discount qty × price."""
+    line_amount = _as_decimal(qty, "Quantity") * _as_decimal(price, "Price")
+    tax_rate = _as_decimal(tax_rate or 0, "Tax rate")
+    line_gst = _money(line_amount * tax_rate / Decimal("100"), "GST")
+    return _money(line_amount + line_gst, "Line total")
+
+
 def calculate_document_totals(items, discount_percent, inclusive_line_total=False):
     """GST uses each line tax_rate on the pre-discount line amount. No CGST/SGST split."""
     subtotal = _ZERO
@@ -36,7 +49,7 @@ def calculate_document_totals(items, discount_percent, inclusive_line_total=Fals
         line_amount = qty * price
         item["line_gst"] = float(_money(line_amount * tax_rate / Decimal("100"), "GST"))
         if inclusive_line_total:
-            item["line_total"] = float(_money(line_amount + Decimal(str(item["line_gst"])), "Line total"))
+            item["line_total"] = float(purchase_inclusive_line_total(qty, price, tax_rate))
         else:
             item["line_total"] = float(_money(line_amount, "Line total"))
         subtotal += line_amount

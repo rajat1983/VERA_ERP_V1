@@ -4,6 +4,7 @@ from models import vendor_model
 from models import product_model
 from models.purchase_cancel import cancel_purchase
 from utils.audit import write_audit
+from utils.permissions import can
 from utils.product_validate import parse_page
 from utils.shop_type import label as shop_type_label
 from utils.shop_type import requires_batch_expiry
@@ -167,10 +168,13 @@ def view_purchase(id):
     purchase, items = purchase_model.get_purchase_by_id(id)
     if not purchase:
         abort(404)
+    purchase, items = purchase_model.present_purchase_view(purchase, items)
+    cancelled = str(purchase.get("status") or "").strip().lower() == "cancelled"
     return render_template(
         "purchases/view.html",
         purchase=purchase,
         items=items,
+        can_edit=bool(can("edit", "purchase") and not cancelled),
     )
 
 

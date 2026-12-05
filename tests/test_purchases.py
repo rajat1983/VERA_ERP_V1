@@ -1,9 +1,11 @@
 import threading
 import time
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from flask import Flask, g, session
+from werkzeug.exceptions import NotFound
 
 from controllers import purchase_controller as pc
 from db import get_db_connection
@@ -11,7 +13,11 @@ from models import product_model, purchase_model, tenant_model, vendor_model
 from models.purchase_cancel import cancel_purchase
 from utils.ownership import bump_stock, record_movement
 from utils.product_validate import parse_page
-from utils.schema import ensure_purchase_invoice_uniques, ensure_schema
+from utils.schema import (
+    backfill_exclusive_purchase_line_totals,
+    ensure_purchase_invoice_uniques,
+    ensure_schema,
+)
 from utils.test_db import assert_test_database
 
 
@@ -729,5 +735,154 @@ def test_service_rejected_raw_material_and_finished_goods_ok(shops):
         )
         assert _stock(raw_id) == Decimal("5")
         assert _stock(fg_id) == Decimal("5")
+    finally:
+        ctx.pop()
+
+
+def test_purchase_view_isolation_permissions_and_historical_gst(shops, monkeypatch):
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    html = Path("templates/purchases/view.html").read_text(encoding="utf-8")
+    assert html.count("</div>") == html.count("<div")
+    assert "Line total (incl. GST)" in html
+    assert "Discount %" in html
+    assert "can_edit" in html
+    assert "no-print" in html
+
+    captured = {}
+    monkeypatch.setattr(
+        pc,
+        "render_template",
+        lambda template, **kwargs: captured.update({"template": template, **kwargs}) or "ok",
+    )
+    monkeypatch.setattr(pc, "can", lambda action, module="*": True)
+
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _vendor("VW" + stamp)
+        pid = product_model.add_product(
+            _payload("VW%s" % stamp, stock_qty=1, tax_rate=18, mrp=None)
+        )
+        purchase_id = purchase_model.create_purchase(
+            None,
+            vid,
+            "INV-VW-%s" % stamp,
+            "2026-10-01",
+            [{"product_id": pid, "qty": 2, "price": 100, "tax_rate": 18}],
+            discount=10,
+        )
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE purchase_items SET line_total=200, mrp=NULL, batch_no=NULL, expiry_date=NULL WHERE purchase_id=%s",
+            (purchase_id,),
+        )
+        conn.commit()
+        cur.close()
+        conn.close()
+        stored_header = purchase_model.get_purchase_by_id(purchase_id)[0]
+        header_gst = float(stored_header["gst_amount"])
+        header_total = float(stored_header["total_amount"])
+        header_sub = float(stored_header["subtotal"])
+        assert header_gst == 36.0
+        assert header_sub == 200.0
+        assert header_total == 216.0
+        _, stored_items = purchase_model.get_purchase_by_id(purchase_id)
+        assert float(stored_items[0]["line_total"]) == 200.0
+        presented, presented_items = purchase_model.present_purchase_view(stored_header, stored_items)
+        assert presented_items[0]["display_line_total"] == 236.0
+        assert presented["item_count"] == 1
+        assert float(presented["gst_amount"]) == header_gst
+        assert float(presented["total_amount"]) == header_total
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/purchases/view/%s" % purchase_id)
+    try:
+        pc.view_purchase(purchase_id)
+        assert captured["template"] == "purchases/view.html"
+        assert captured["can_edit"] is True
+        assert captured["purchase"]["purchase_no"]
+        assert captured["purchase"]["vendor_name"]
+        assert captured["purchase"]["vendor_invoice_no"] == "INV-VW-%s" % stamp
+        assert captured["purchase"]["item_count"] == 1
+        assert captured["purchase"]["display_date"] == "01-10-2026"
+        assert float(captured["purchase"]["discount"]) == 10.0
+        assert float(captured["purchase"]["discount_amount"]) == 20.0
+        assert float(captured["purchase"]["gst_amount"]) == 36.0
+        assert float(captured["purchase"]["total_amount"]) == 216.0
+        line = captured["items"][0]
+        assert line["display_line_total"] == 236.0
+        assert line["mrp"] is None
+        assert not line.get("batch_no")
+        assert not line.get("expiry_date")
+    finally:
+        ctx.pop()
+
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        first = backfill_exclusive_purchase_line_totals(cur)
+        conn.commit()
+        assert first["updated"] >= 1
+        second = backfill_exclusive_purchase_line_totals(cur)
+        conn.commit()
+        assert second["updated"] == 0
+    finally:
+        cur.close()
+        conn.close()
+
+    ctx = _ctx(tenant_a["id"])
+    try:
+        purchase, items = purchase_model.get_purchase_by_id(purchase_id)
+        assert float(items[0]["line_total"]) == 236.0
+        assert float(purchase["gst_amount"]) == 36.0
+        assert float(purchase["subtotal"]) == 200.0
+        assert float(purchase["total_amount"]) == 216.0
+        cancel_purchase(purchase_id)
+    finally:
+        ctx.pop()
+
+    captured.clear()
+    ctx = _ctx(tenant_a["id"], "/purchases/view/%s" % purchase_id)
+    try:
+        pc.view_purchase(purchase_id)
+        assert str(captured["purchase"]["status"]).lower() == "cancelled"
+        assert captured["can_edit"] is False
+    finally:
+        ctx.pop()
+
+    monkeypatch.setattr(pc, "can", lambda action, module="*": False)
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid2 = _vendor("VE" + stamp)
+        pid2 = product_model.add_product(_payload("VE%s" % stamp, stock_qty=1, tax_rate=0))
+        open_id = purchase_model.create_purchase(
+            None, vid2, "INV-VE-%s" % stamp, "2026-10-02",
+            [{"product_id": pid2, "qty": 1, "price": 9, "tax_rate": 0}],
+        )
+    finally:
+        ctx.pop()
+    captured.clear()
+    ctx = _ctx(tenant_a["id"], "/purchases/view/%s" % open_id)
+    session["role"] = "staff"
+    try:
+        pc.view_purchase(open_id)
+        assert captured["can_edit"] is False
+        assert captured["items"][0]["display_line_total"] == 9.0
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_b["id"], "/purchases/view/%s" % purchase_id)
+    try:
+        with pytest.raises(NotFound):
+            pc.view_purchase(purchase_id)
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/purchases/view/999999999")
+    try:
+        with pytest.raises(NotFound):
+            pc.view_purchase(999999999)
     finally:
         ctx.pop()

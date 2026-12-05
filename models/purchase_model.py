@@ -10,7 +10,7 @@ from utils.product_validate import parse_money, parse_qty, parse_tax_rate
 from utils.schema import purchase_invoice_uniques_ready
 from utils.shop_type import requires_batch_expiry
 from utils.tenant import tid
-from utils.totals import calculate_document_totals
+from utils.totals import calculate_document_totals, purchase_inclusive_line_total
 
 PURCHASE_STOCK_INELIGIBLE_TYPES = frozenset(("service",))
 
@@ -439,6 +439,46 @@ def get_purchase_by_id(purchase_id):
     cur.close()
     conn.close()
     return purchase, items
+
+
+def _format_view_date(value):
+    if value in (None, ""):
+        return None
+    if hasattr(value, "strftime"):
+        return value.strftime("%d-%m-%Y")
+    text = str(value).strip()
+    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+        return "%s-%s-%s" % (text[8:10], text[5:7], text[0:4])
+    return text
+
+
+def _format_view_qty(value):
+    if value in (None, ""):
+        return None
+    quantized = Decimal(str(value)).quantize(Decimal("0.001"))
+    text = format(quantized.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def present_purchase_view(purchase, items):
+    """Add display fields. Header totals stay as stored."""
+    purchase = dict(purchase or {})
+    presented = []
+    for raw in items or []:
+        item = dict(raw)
+        qty = item.get("quantity")
+        if qty in (None, ""):
+            qty = item.get("qty")
+        item["display_qty"] = _format_view_qty(qty)
+        item["display_line_total"] = float(
+            purchase_inclusive_line_total(qty or 0, item.get("price") or 0, item.get("tax_rate") or 0)
+        )
+        presented.append(item)
+    purchase["item_count"] = len(presented)
+    purchase["display_date"] = _format_view_date(purchase.get("purchase_date"))
+    return purchase, presented
 
 
 def delete_purchase(purchase_id):
