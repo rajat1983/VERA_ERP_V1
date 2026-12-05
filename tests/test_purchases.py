@@ -697,6 +697,87 @@ def test_inactive_product_new_purchase_and_historical_edit(shops):
         ctx.pop()
 
 
+def test_edit_purchase_autocomplete_active_only_retains_existing_inactive(shops):
+    from controllers import product_controller as prod_c
+
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    token = "Look%s" % stamp
+    js = Path("static/js/purchase-lookup.js").read_text(encoding="utf-8")
+    assert "include_inactive" not in js
+    assert "/product-search?q=" in js
+
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _vendor("PS" + stamp)
+        kept = product_model.add_product(_payload("KA%s" % stamp, name="%s Keep" % token, stock_qty=4, tax_rate=0))
+        live = product_model.add_product(_payload("LA%s" % stamp, name="%s Live" % token, stock_qty=4, tax_rate=0))
+        other = product_model.add_product(_payload("OA%s" % stamp, name="%s Other" % token, stock_qty=4, tax_rate=0))
+        purchase_id = purchase_model.create_purchase(
+            None, vid, "INV-PS-%s" % stamp, "2026-12-01",
+            [{"product_id": kept, "qty": 1, "price": 8, "tax_rate": 0}],
+        )
+        _set_product_status(kept, "inactive")
+        _set_product_status(other, "inactive")
+        purchase, items = purchase_model.get_purchase_by_id(purchase_id)
+        assert int(items[0]["product_id"]) == kept
+        assert items[0]["product_name"] == "%s Keep" % token
+        purchase_model.update_purchase(
+            purchase_id, vid, "INV-PS-%s" % stamp, "2026-12-01",
+            [{"product_id": kept, "qty": 1, "price": 8, "tax_rate": 0}],
+        )
+        _, items = purchase_model.get_purchase_by_id(purchase_id)
+        assert int(items[0]["product_id"]) == kept
+        with pytest.raises(ValueError, match="Inactive"):
+            purchase_model.update_purchase(
+                purchase_id, vid, "INV-PS-%s" % stamp, "2026-12-01",
+                [{"product_id": other, "qty": 1, "price": 8, "tax_rate": 0}],
+            )
+    finally:
+        ctx.pop()
+
+    search_ctx = _app.test_request_context("/product-search?q=%s&include_inactive=1" % token)
+    search_ctx.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_a["id"]
+    try:
+        payload = prod_c.product_search().get_json()
+        found_ids = [int(row["id"]) for row in payload]
+        assert live in found_ids
+        assert kept not in found_ids
+        assert other not in found_ids
+        assert all(str(row.get("status") or "active").lower() == "active" for row in payload)
+    finally:
+        search_ctx.pop()
+
+    add_ctx = _app.test_request_context("/product-search?q=%s" % token)
+    add_ctx.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_a["id"]
+    try:
+        payload = prod_c.product_search().get_json()
+        found_ids = [int(row["id"]) for row in payload]
+        assert found_ids == [live]
+    finally:
+        add_ctx.pop()
+
+    other_ctx = _app.test_request_context("/product-search?q=%s&include_inactive=1" % token)
+    other_ctx.push()
+    session["tenant_id"] = tenant_b["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_b["id"]
+    try:
+        payload = prod_c.product_search().get_json()
+        found_ids = [int(row["id"]) for row in payload]
+        assert live not in found_ids
+        assert kept not in found_ids
+        assert other not in found_ids
+    finally:
+        other_ctx.pop()
+
+
 def test_service_rejected_raw_material_and_finished_goods_ok(shops):
     tenant_a, _tenant_b = shops
     stamp = str(int(time.time()))[-5:]

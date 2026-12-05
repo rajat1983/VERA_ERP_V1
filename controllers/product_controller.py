@@ -508,12 +508,7 @@ def _jsonable_row(row):
 @product_bp.route("/product-search")
 def product_search():
     q = request.args.get("q", "")
-    include_inactive = str(request.args.get("include_inactive") or "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    products = product_model.product_search(q, active_only=not include_inactive)
+    products = product_model.product_search(q, active_only=True)
     return jsonify([_jsonable_row(row) for row in products])
 
 

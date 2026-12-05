@@ -22,6 +22,7 @@
 | A-3 | High | Service products could receive physical purchase stock movements. |
 | A-4 | Medium | Purchase Quick Add Product could set opening stock, duplicating the later purchase quantity. |
 | A-5 | Medium | Add Purchase product search always sent `include_inactive=1`. |
+| E-1 | Medium | Edit Purchase autocomplete sent `include_inactive=1`, so unrelated inactive products were selectable. Existing inactive lines already render from the purchase document. |
 | V-1 | High | Historical `purchase_items.line_total` could be GST-exclusive (`qty × price`). The view showed that stored value, so line totals omitted GST even when header `gst_amount` was correct. |
 | V-2 | Medium | View totals showed discount amount only, not discount %. Optional MRP/batch/expiry and Edit-on-cancel were already partly handled. |
 | V-3 | Medium | View always calculated a GST-inclusive line total, which could hide a stored amount that matched neither exclusive nor inclusive. |
@@ -43,7 +44,7 @@ Vendor, invoice number, date, tenant-owned product, quantity (positive, 3 dp), m
 ### Add Purchase eligibility and quick-add
 
 - Product status and type are enforced in `models/purchase_model.py` (`_assert_purchase_product`). `update_purchase` loads existing line product IDs **before** prepare so historical inactive SKUs can be retained unchanged.
-- Add Purchase lookup searches active products only. Edit lookup may include inactive products so historical lines remain searchable.
+- Add and Edit Purchase autocomplete (`/product-search`) return **active products only**, including when `include_inactive=1` is posted. Existing inactive SKUs stay on the edit form from stored line `product_id` / `product_name`. `_assert_purchase_product` still allows those IDs on save and rejects unrelated inactive IDs.
 - `/api/vendors/add` always stores `active`. The purchase modal has no inactive option. The client selects a vendor only when the returned status is active, and writes both `vendor_id` and the visible search label together.
 - `/api/products/quick-add` (purchase modal) forces `status=active` and `stock_qty=0`, and rejects `service`. Opening stock stays a first-class field on the normal Product Add page.
 - Failed purchase/quick-add requests roll back; no partial purchase or stock rows are left. Invalid vendor/product quick-add payloads do not insert catalog rows.
@@ -80,6 +81,10 @@ Idempotent backfill `backfill_exclusive_purchase_line_totals` (from `ensure_sche
 
 View presentation: purchase number, date (`dd-mm-yyyy`), status, vendor, vendor invoice, item count, subtotal, discount % and amount, GST, grand total. Lines show product, qty, purchase price, GST %, MRP, selling price, batch, expiry, GST-inclusive line total. Missing optional values show —. Edit is shown only when `can('edit', 'purchase')` and the purchase is not cancelled. Print hides actions (`no-print`) and avoids breaking cards.
 
+### Edit Purchase product autocomplete
+
+`/product-search` always uses `product_search(..., active_only=True)`. Purchase lookup JS no longer appends `include_inactive=1` and also drops inactive rows client-side. Existing purchase lines keep their name and hidden product ID from the server-rendered row. Catalog `product_search(active_only=False)` is unchanged for non-autocomplete use.
+
 ## Files changed
 
 - `models/purchase_model.py`
@@ -109,12 +114,12 @@ CSRF, permissions, tenant session context, GST calculations, net stock on edit, 
 
 ```text
 DB_HOST=127.0.0.1 DB_PORT=61064 DB_USER=db DB_PASSWORD=db DB_NAME=db
-./venv/bin/python -m pytest tests/test_purchases.py tests/test_totals.py tests/test_purchase_quick_add.py -q --tb=short
+./venv/bin/python -m pytest tests/test_purchases.py tests/test_purchase_quick_add.py tests/test_totals.py tests/test_products_catalogue.py::test_inactive_excluded_from_sales_pos_not_purchase -q --tb=short
 ```
 
-**Result: 24 passed in 6.81s.**
+**Result: 26 passed in 8.44s.**
 
-View coverage: same-tenant detail, cross-tenant and missing-id 404, cancelled purchase hides Edit, staff/`can` false hides Edit, optional MRP/batch/expiry, four line-total cases (inclusive, exclusive, NULL with valid inputs, inconsistent stored 150), header totals unchanged by view and backfill, backfill reports `updated_ids` / `skipped_other_ids` and `tenant_id:purchase_id:item_id` refs.
+Autocomplete coverage: Edit/Add `/product-search` returns only active products even with `include_inactive=1`; unrelated inactive SKUs are omitted; an existing inactive line keeps its name and saves unchanged; a crafted inactive product ID is rejected; tenant B cannot see tenant A products.
 
 Earlier eligibility/GST suites (`test_purchases.py` plus product/vendor files) last recorded **79 passed in 17.39s**.
 

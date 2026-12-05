@@ -9,11 +9,6 @@
             .replace(/"/g, "&quot;");
     }
 
-    function isPurchaseAdd() {
-        const form = document.getElementById("purchaseForm");
-        return !form || form.getAttribute("data-purchase-mode") !== "edit";
-    }
-
     function vendorLabel(name, phone) {
         if (phone) {
             return name + " (" + phone + ")";
@@ -442,7 +437,9 @@
             const panel = placeSuggestPanel(search);
             panel._owner = search;
             panel.innerHTML = "";
-            items = matches || [];
+            items = (matches || []).filter(function (rowItem) {
+                return String(rowItem.status || "active").toLowerCase() === "active";
+            });
             items.forEach(function (rowItem, index) {
                 const btn = document.createElement("button");
                 btn.type = "button";
@@ -478,11 +475,7 @@
             const panel = placeSuggestPanel(search);
             panel._owner = search;
             panel.innerHTML = "<div class='customer-suggest-item text-muted'>Searching…</div>";
-            var url = "/product-search?q=" + encodeURIComponent(query);
-            if (!isPurchaseAdd()) {
-                url += "&include_inactive=1";
-            }
-            fetch(url, {
+            fetch("/product-search?q=" + encodeURIComponent(query), {
                 headers: { Accept: "application/json" }
             })
                 .then(function (res) {
