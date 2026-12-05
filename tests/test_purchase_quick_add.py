@@ -157,6 +157,7 @@ def test_vendor_quick_add_duplicate_phone(shops):
     )
     ctx.push()
     session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
     g.tenant_id = tenant_a["id"]
     try:
         first = vendor_controller.api_add_vendor()

@@ -821,6 +821,19 @@ def _ensure_tenants(cur):
                 if cur.fetchone()["c"] == 1:
                     _drop_index(cur, "vendors", idx["INDEX_NAME"])
         _ensure_unique(cur, "vendors", "uq_vendors_tenant_code", ("tenant_id", "vendor_code"))
+        if _has_column(cur, "vendors", "email"):
+            cur.execute("UPDATE vendors SET email=NULL WHERE email=''")
+        if _has_column(cur, "vendors", "gst_number"):
+            cur.execute("UPDATE vendors SET gst_number=NULL WHERE gst_number=''")
+        if _has_column(cur, "vendors", "phone"):
+            cur.execute("UPDATE vendors SET phone=NULL WHERE phone=''")
+        for column, index_name in (
+            ("phone", "uq_vendors_tenant_phone"),
+            ("email", "uq_vendors_tenant_email"),
+            ("gst_number", "uq_vendors_tenant_gst"),
+        ):
+            if _has_column(cur, "vendors", column):
+                _ensure_unique_if_clean(cur, "vendors", index_name, ("tenant_id", column))
 
     _ensure_safe_tenant_uniques(cur)
     _ensure_product_lookups(cur)

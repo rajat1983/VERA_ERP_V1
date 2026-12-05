@@ -27,6 +27,8 @@
                 <div class="col-md-10">
              <input  type="text" id="vendorSearch"  class="form-control"
             placeholder="Search by Vendor Code, Name, Mobile, Email, GST or City"
+            value="{{ q or '' }}"
+            data-vendors-url="{{ url_for('vendor.list_vendors') }}"
             onkeyup="autoSearchVendor()">
                     
 
@@ -162,7 +164,7 @@
                     </a>
                     {% endif %}
 
-                    {% if can('delete') %}
+                    {% if can('delete', 'vendor') %}
                     <button type="button"
                             class="btn btn-danger btn-sm"
                             title="Delete"
@@ -260,7 +262,7 @@
 
                     <a
                         class="page-link"
-                        href="{{ url_for('vendor.list_vendors', page=page-1) }}">
+                        href="{{ url_for('vendor.list_vendors', page=page-1, q=q) }}">
 
                         <i class="bi bi-chevron-left"></i>
 
@@ -270,19 +272,31 @@
 
                 <!-- Page Numbers -->
 
-                {% for p in range(1, total_pages + 1) %}
+                {% for p in page_numbers %}
+
+                {% if p is none %}
+
+                <li class="page-item disabled">
+
+                    <span class="page-link">&hellip;</span>
+
+                </li>
+
+                {% else %}
 
                 <li class="page-item {% if p == page %}active{% endif %}">
 
                     <a
                         class="page-link"
-                        href="{{ url_for('vendor.list_vendors', page=p) }}">
+                        href="{{ url_for('vendor.list_vendors', page=p, q=q) }}">
 
                         {{ p }}
 
                     </a>
 
                 </li>
+
+                {% endif %}
 
                 {% endfor %}
 
@@ -292,7 +306,7 @@
 
                     <a
                         class="page-link"
-                        href="{{ url_for('vendor.list_vendors', page=page+1) }}">
+                        href="{{ url_for('vendor.list_vendors', page=page+1, q=q) }}">
 
                         <i class="bi bi-chevron-right"></i>
 

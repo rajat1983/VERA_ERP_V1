@@ -1,0 +1,449 @@
+import threading
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+from flask import Flask, g, session
+from werkzeug.exceptions import Forbidden, NotFound
+
+from db import get_db_connection
+from models import tenant_model, vendor_model
+from utils.product_validate import parse_page
+from utils.schema import ensure_schema
+from utils.test_db import assert_test_database
+from utils.vendor_validate import validate_vendor_payload
+
+
+CODES = ("VNDA", "VNDB")
+GSTIN_OK = "27AAPFU0939F1ZV"
+_app = Flask(__name__)
+_app.secret_key = "test-vendors"
+
+
+def _conn():
+    return get_db_connection()
+
+
+def _cleanup():
+    assert_test_database()
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT id FROM tenants WHERE shop_code IN (%s, %s)", CODES)
+        ids = [row["id"] for row in cur.fetchall()]
+        if ids:
+            fmt = ",".join(["%s"] * len(ids))
+            for table in (
+                "purchase_items",
+                "purchases",
+                "stock_movements",
+                "products",
+                "product_categories",
+                "product_units",
+                "product_types",
+                "vendors",
+                "company",
+            ):
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME=%s
+                    """,
+                    (table,),
+                )
+                if not cur.fetchone()["c"]:
+                    continue
+                cur.execute(f"DELETE FROM `{table}` WHERE tenant_id IN ({fmt})", ids)
+            cur.execute("DELETE FROM tenants WHERE shop_code IN (%s, %s)", CODES)
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+
+@pytest.fixture
+def shops():
+    ensure_schema()
+    _cleanup()
+    a = tenant_model.create_tenant("Vendor A", shop_code=CODES[0])
+    b = tenant_model.create_tenant("Vendor B", shop_code=CODES[1])
+    yield a, b
+    _cleanup()
+
+
+def _ctx(tenant_id, path="/", method="GET", **kwargs):
+    ctx = _app.test_request_context(path, method=method, **kwargs)
+    ctx.push()
+    session["tenant_id"] = tenant_id
+    session["role"] = "admin"
+    g.tenant_id = tenant_id
+    return ctx
+
+
+def _add(name, phone, **extra):
+    return vendor_model.add_vendor(
+        extra.get("vendor_code"),
+        name,
+        extra.get("email"),
+        phone,
+        extra.get("gst_number"),
+        extra.get("address"),
+        extra.get("city"),
+        extra.get("state"),
+        extra.get("pincode"),
+        extra.get("status", "active"),
+    )
+
+
+def test_validate_vendor_payload_rules():
+    cleaned = validate_vendor_payload(
+        {
+            "name": " Acme ",
+            "phone": "98-765-43210",
+            "email": "a@b.co",
+            "gst_number": GSTIN_OK.lower(),
+            "pincode": "560001",
+            "status": "Active",
+        }
+    )
+    assert cleaned["name"] == "Acme"
+    assert cleaned["phone"] == "9876543210"
+    assert cleaned["gst_number"] == GSTIN_OK
+    assert cleaned["status"] == "active"
+    with pytest.raises(ValueError, match="Vendor Name"):
+        validate_vendor_payload({"name": "", "phone": "9876543210"})
+    with pytest.raises(ValueError, match="10 digits"):
+        validate_vendor_payload({"name": "A", "phone": "123"})
+    with pytest.raises(ValueError, match="Email"):
+        validate_vendor_payload({"name": "A", "phone": "9876543210", "email": "not-an-email"})
+    with pytest.raises(ValueError, match="GSTIN"):
+        validate_vendor_payload({"name": "A", "phone": "9876543210", "gst_number": "ABCDEFGHIJKLMNO"})
+    with pytest.raises(ValueError, match="PIN"):
+        validate_vendor_payload({"name": "A", "phone": "9876543210", "pincode": "12"})
+    with pytest.raises(ValueError, match="Status"):
+        validate_vendor_payload({"name": "A", "phone": "9876543210", "status": "pending"})
+    assert parse_page(0) == 1
+    assert parse_page(-4) == 1
+    assert parse_page("x") == 1
+
+
+def test_crud_duplicate_and_tenant_isolation(shops):
+    from controllers import vendor_controller as vc
+
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone = ("91" + stamp + "0000")[:10]
+    email = "v%s@shop.example" % stamp
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _add("Alpha Co", phone, email=email, gst_number=GSTIN_OK, city="Pune")
+        row = vendor_model.get_vendor_by_id(vid)
+        assert row["name"] == "Alpha Co"
+        vendor_model.update_vendor(
+            vid, "Alpha Co", email, phone, GSTIN_OK, "Addr", "Pune", "MH", "411001", "active"
+        )
+        assert vendor_model.get_vendor(vid)["city"] == "Pune"
+        with pytest.raises(ValueError, match="Mobile"):
+            _add("Other", phone, email="other@shop.example")
+        with pytest.raises(ValueError, match="Email"):
+            _add("Other", ("92" + stamp + "0000")[:10], email=email)
+        with pytest.raises(ValueError, match="GST"):
+            _add("Other", ("93" + stamp + "0000")[:10], gst_number=GSTIN_OK)
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_b["id"])
+    try:
+        other = _add("Beta Co", phone, email=email, gst_number=GSTIN_OK)
+        assert other
+        with pytest.raises(NotFound):
+            vc.view_vendor(vid)
+        with pytest.raises(NotFound):
+            vc.edit_vendor(vid)
+        assert vendor_model.get_vendor_by_id(vid) is None
+    finally:
+        ctx.pop()
+
+
+def test_edit_email_populated_and_form_preserved(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone = ("81" + stamp + "0000")[:10]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _add("Keep Email", phone, email="keep@shop.example")
+    finally:
+        ctx.pop()
+
+    captured = {}
+    monkeypatch.setattr(vc, "render_template", lambda template, **kwargs: captured.update(kwargs) or "ok")
+
+    ctx = _ctx(tenant_a["id"], "/vendors/edit/%s" % vid)
+    try:
+        vc.edit_vendor(vid)
+        assert captured["form"]["email"] == "keep@shop.example"
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/edit/%s" % vid,
+        method="POST",
+        data={
+            "name": "Tried Rename",
+            "email": "keep@shop.example",
+            "phone": phone,
+            "gst_number": "NOT-A-VALID-GST",
+            "address": "Line 1",
+            "city": "Pune",
+            "state": "MH",
+            "pincode": "411001",
+            "status": "inactive",
+        },
+    )
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_a["id"]
+    try:
+        captured.clear()
+        vc.edit_vendor(vid)
+        assert captured["form"]["name"] == "Tried Rename"
+        assert captured["form"]["email"] == "keep@shop.example"
+        assert captured["form"]["address"] == "Line 1"
+        assert captured["form"]["status"] == "inactive"
+        still = vendor_model.get_vendor(vid)
+        assert still["name"] == "Keep Email"
+        assert still["status"].lower() == "active"
+    finally:
+        ctx.pop()
+
+
+def test_pagination_clamps_and_preserves_search(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        stamp = str(int(time.time()))[-5:]
+        for i in range(12):
+            _add("Page Vendor %s %s" % (stamp, i), ("9%05d%04d" % (int(stamp), i))[:10], city="Mumbai")
+    finally:
+        ctx.pop()
+
+    captured = {}
+    monkeypatch.setattr(vc, "render_template", lambda template, **kwargs: captured.update(kwargs) or "ok")
+    ctx = _ctx(tenant_a["id"], "/vendors?page=0&q=Page%20Vendor")
+    try:
+        vc.list_vendors()
+        assert captured["page"] == 1
+        assert captured["q"] == "Page Vendor"
+        assert captured["total_records"] >= 12
+        assert len(captured["vendors"]) == 10
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/vendors?page=99&q=Page Vendor")
+    try:
+        captured.clear()
+        vc.list_vendors()
+        assert captured["page"] == captured["total_pages"]
+        assert captured["page"] >= 2
+        assert captured["q"] == "Page Vendor"
+        assert len(captured["vendors"]) >= 1
+    finally:
+        ctx.pop()
+
+
+def test_ajax_search_is_limited_and_skips_inactive(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        active_id = _add("Visible %s" % stamp, ("61" + stamp + "0000")[:10], status="active")
+        inactive_id = _add("Hidden %s" % stamp, ("62" + stamp + "0000")[:10], status="inactive")
+        purchase_matches = vendor_model.search_vendors(stamp, active_only=True)
+        ids = [row["id"] for row in purchase_matches]
+        assert active_id in ids
+        assert inactive_id not in ids
+        listed = vendor_model.vendor_search("Hidden %s" % stamp)
+        assert any(row["id"] == inactive_id for row in listed)
+        many = vendor_model.vendor_search("", limit=50)
+        assert len(many) <= 50
+        api = vendor_model.search_vendors("%", active_only=True, limit=15)
+        assert len(api) <= 15
+    finally:
+        ctx.pop()
+
+
+def test_permissions_and_quick_add_auth(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone = ("51" + stamp + "0000")[:10]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _add("Perm Vendor", phone)
+    finally:
+        ctx.pop()
+
+    monkeypatch.setattr(vc, "can", lambda action, module="*": False)
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/add",
+        method="POST",
+        data={"name": "Nope", "phone": ("52" + stamp + "0000")[:10]},
+    )
+    session["role"] = "staff"
+    try:
+        with pytest.raises(Forbidden):
+            vc.add_vendor()
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/api/vendors/add", method="POST", json={"name": "Nope", "phone": ("53" + stamp + "0000")[:10]})
+    session["role"] = "staff"
+    try:
+        with pytest.raises(Forbidden):
+            vc.api_add_vendor()
+    finally:
+        ctx.pop()
+
+    monkeypatch.setattr(vc, "can", lambda action, module="*": action == "view")
+    ctx = _ctx(tenant_a["id"], "/vendors/view/%s" % vid)
+    session["role"] = "staff"
+    captured = {}
+    monkeypatch.setattr(vc, "render_template", lambda template, **kwargs: captured.update(kwargs) or "ok")
+    try:
+        vc.view_vendor(vid)
+        assert captured["vendor"]["id"] == vid
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/vendors/delete/%s" % vid, method="POST")
+    session["role"] = "manager"
+    try:
+        with pytest.raises(Forbidden):
+            vc.delete_vendor(vid)
+        assert vendor_model.get_vendor(vid)
+    finally:
+        ctx.pop()
+
+
+def test_delete_blocked_when_linked_and_concurrent_uniqueness(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone = ("41" + stamp + "0000")[:10]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _add("Linked Vendor", phone)
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT COUNT(*) AS c FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME='purchases'
+            """
+        )
+        if cur.fetchone()["c"]:
+            cur.execute(
+                """
+                INSERT INTO purchases
+                (tenant_id, purchase_no, vendor_id, purchase_date, total_amount, paid_amount, status, payment_status, discount, gst_amount, discount_amount)
+                VALUES (%s, %s, %s, CURDATE(), 0, 0, 'confirmed', 'unpaid', 0, 0, 0)
+                """,
+                (tenant_a["id"], "PO-V-%s" % stamp, vid),
+            )
+            conn.commit()
+        cur.close()
+        conn.close()
+        ok, message = vendor_model.can_delete_vendor(vid)
+        assert ok is False
+        assert "purchase" in message.lower()
+        with pytest.raises(ValueError, match="purchase"):
+            vendor_model.delete_vendor(vid)
+        assert vendor_model.get_vendor(vid)
+    finally:
+        ctx.pop()
+
+    phone2 = ("42" + stamp + "0000")[:10]
+    errors = []
+
+    def worker(name):
+        ctx_w = _ctx(tenant_a["id"])
+        try:
+            _add(name, phone2)
+        except ValueError as exc:
+            errors.append(str(exc))
+        finally:
+            ctx_w.pop()
+
+    t1 = threading.Thread(target=worker, args=("Race One",))
+    t2 = threading.Thread(target=worker, args=("Race Two",))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    ctx = _ctx(tenant_a["id"])
+    try:
+        rows = vendor_model.search_vendors(phone2, active_only=False)
+        assert len(rows) == 1
+        assert errors
+        assert any("Mobile" in msg for msg in errors)
+    finally:
+        ctx.pop()
+
+
+def test_quick_add_validation_and_api_search_active_only(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    monkeypatch.setattr(vc, "can", lambda action, module="*": True)
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/api/vendors/add",
+        method="POST",
+        json={"name": "QA %s" % stamp, "phone": "123", "gst_number": "ABCDEFGHIJKLMNO", "status": "pending"},
+    )
+    try:
+        resp = vc.api_add_vendor()
+        body, status = resp if isinstance(resp, tuple) else (resp, resp.status_code)
+        assert status == 400
+        assert body.get_json()["ok"] is False
+    finally:
+        ctx.pop()
+
+    phone = ("31" + stamp + "0000")[:10]
+    ctx = _ctx(
+        tenant_a["id"],
+        "/api/vendors/add",
+        method="POST",
+        json={"name": "QA Good %s" % stamp, "phone": phone, "status": "inactive"},
+    )
+    try:
+        resp = vc.api_add_vendor()
+        body = resp.get_json()
+        assert resp.status_code == 200
+        inactive_id = body["id"]
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/api/vendors/search?q=" + quote("QA Good %s" % stamp))
+    try:
+        payload = vc.api_search_vendors().get_json()
+        assert all(row["id"] != inactive_id for row in payload)
+    finally:
+        ctx.pop()
+
+
+def test_vendor_js_does_not_use_innerhtml_for_vendor_fields():
+    text = Path("static/js/vendor.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in text
+    assert "textContent" in text
+    assert "${v.name}" not in text
+    assert "${vr.name" not in text

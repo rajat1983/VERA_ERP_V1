@@ -1,12 +1,18 @@
+from pymysql.err import IntegrityError
+
 from db import get_db_connection
 from utils.tenant import tid
+
+SEARCH_LIMIT = 15
+LIST_SEARCH_LIMIT = 50
+
 
 def get_all_vendors(search, limit, offset):
 
     conn = get_db_connection()
     cur = conn.cursor()
 
-    like = f"%{search}%"
+    like = f"%{search or ''}%"
 
     cur.execute("""
 
@@ -56,12 +62,13 @@ def get_all_vendors(search, limit, offset):
 
     return vendors
 
+
 def get_vendor_count(search):
 
     conn = get_db_connection()
     cur = conn.cursor()
 
-    like = f"%{search}%"
+    like = f"%{search or ''}%"
 
     cur.execute("""
 
@@ -104,12 +111,14 @@ def get_vendor_count(search):
 
     return total
 
-def vendor_search(q):
+
+def vendor_search(q, limit=LIST_SEARCH_LIMIT):
 
     conn = get_db_connection()
     cur = conn.cursor()
 
-    like = f"%{q}%"
+    like = f"%{q or ''}%"
+    limit = max(1, min(int(limit or LIST_SEARCH_LIMIT), 50))
 
     cur.execute("""
 
@@ -145,6 +154,8 @@ def vendor_search(q):
 
         ORDER BY id DESC
 
+        LIMIT %s
+
     """, (
 
         tid(),
@@ -153,7 +164,8 @@ def vendor_search(q):
         like,
         like,
         like,
-        like
+        like,
+        limit,
 
     ))
 
@@ -164,6 +176,7 @@ def vendor_search(q):
 
     return rows
 
+
 def get_vendor(id):
     conn = get_db_connection()
     cur = conn.cursor()
@@ -172,6 +185,55 @@ def get_vendor(id):
     cur.close()
     conn.close()
     return row
+
+
+def _blank_to_none(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _next_vendor_code(cur, tenant_id):
+    cur.execute(
+        """
+        SELECT vendor_code FROM vendors
+        WHERE tenant_id=%s AND vendor_code REGEXP '^VEN[0-9]+$'
+        ORDER BY CAST(SUBSTRING(vendor_code, 4) AS UNSIGNED) DESC
+        LIMIT 1
+        """,
+        (tenant_id,),
+    )
+    row = cur.fetchone()
+    next_id = 1
+    if row and row.get("vendor_code"):
+        digits = "".join(ch for ch in row["vendor_code"][3:] if ch.isdigit())
+        if digits:
+            next_id = int(digits) + 1
+    return "VEN%06d" % next_id
+
+
+def generate_vendor_code():
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        return _next_vendor_code(cur, tid())
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _duplicate_error(exc):
+    msg = str(exc).lower()
+    if "uq_vendors_tenant_phone" in msg or ".phone" in msg:
+        return "Mobile Number already exists."
+    if "uq_vendors_tenant_email" in msg or ".email" in msg:
+        return "Email already exists."
+    if "uq_vendors_tenant_gst" in msg or "gst_number" in msg:
+        return "GST Number already exists."
+    if "uq_vendors_tenant_code" in msg or "vendor_code" in msg:
+        return "Vendor code already exists."
+    return "This vendor already exists."
 
 
 def add_vendor(
@@ -189,60 +251,73 @@ def add_vendor(
 
     conn = get_db_connection()
     cur = conn.cursor()
+    tenant_id = tid()
+    email = _blank_to_none(email)
+    gst_number = _blank_to_none(gst_number)
+    phone = _blank_to_none(phone)
+    last_error = None
 
-    cur.execute("""
+    try:
+        for _attempt in range(8):
+            code = _blank_to_none(vendor_code) or _next_vendor_code(cur, tenant_id)
+            try:
+                cur.execute("""
 
-        INSERT INTO vendors
-        (
+                    INSERT INTO vendors
+                    (
 
-            tenant_id,
-            vendor_code,
-            name,
-            email,
-            phone,
-            gst_number,
-            address,
-            city,
-            state,
-            pincode,
-            status
+                        tenant_id,
+                        vendor_code,
+                        name,
+                        email,
+                        phone,
+                        gst_number,
+                        address,
+                        city,
+                        state,
+                        pincode,
+                        status
 
-        )
+                    )
 
-        VALUES
-        (
+                    VALUES
+                    (
 
-            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                        %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
 
-        )
+                    )
 
-    """, (
+                """, (
 
-        tid(),
-        vendor_code,
-        name,
-        email,
-        phone,
-        gst_number,
-        address,
-        city,
-        state,
-        pincode,
-        status
+                    tenant_id,
+                    code,
+                    name,
+                    email,
+                    phone,
+                    gst_number,
+                    _blank_to_none(address),
+                    _blank_to_none(city),
+                    _blank_to_none(state),
+                    _blank_to_none(pincode),
+                    status,
 
-    ))
+                ))
+                vendor_id = cur.lastrowid
+                conn.commit()
+                return vendor_id
+            except IntegrityError as exc:
+                conn.rollback()
+                last_error = exc
+                dup = _duplicate_error(exc)
+                if "Vendor code already exists" in dup:
+                    vendor_code = None
+                    continue
+                raise ValueError(dup) from exc
+        raise ValueError(_duplicate_error(last_error) if last_error else "Could not create vendor.")
+    finally:
+        cur.close()
+        conn.close()
 
-    vendor_id = cur.lastrowid
-    conn.commit()
-
-    cur.close()
-    conn.close()
-    return vendor_id
-
-
-# ==========================================
-# Update Vendor
-# ==========================================
 
 def update_vendor(
     id,
@@ -259,46 +334,58 @@ def update_vendor(
 
     conn = get_db_connection()
     cur = conn.cursor()
+    tenant_id = tid()
 
-    cur.execute("""
+    try:
+        cur.execute(
+            "SELECT id FROM vendors WHERE id=%s AND tenant_id=%s FOR UPDATE",
+            (id, tenant_id),
+        )
+        if not cur.fetchone():
+            raise ValueError("Vendor not found.")
+        cur.execute("""
 
-        UPDATE vendors
+            UPDATE vendors
 
-        SET
+            SET
 
-            name = %s,
-            email = %s,
-            phone = %s,
-            gst_number = %s,
-            address = %s,
-            city = %s,
-            state = %s,
-            pincode = %s,
-            status = %s,
-            updated_at = NOW()
+                name = %s,
+                email = %s,
+                phone = %s,
+                gst_number = %s,
+                address = %s,
+                city = %s,
+                state = %s,
+                pincode = %s,
+                status = %s
 
-        WHERE id = %s AND tenant_id = %s
+            WHERE id = %s AND tenant_id = %s
 
-    """, (
+        """, (
 
-        name,
-        email,
-        phone,
-        gst_number,
-        address,
-        city,
-        state,
-        pincode,
-        status,
-        id,
-        tid(),
+            name,
+            _blank_to_none(email),
+            _blank_to_none(phone),
+            _blank_to_none(gst_number),
+            _blank_to_none(address),
+            _blank_to_none(city),
+            _blank_to_none(state),
+            _blank_to_none(pincode),
+            status,
+            id,
+            tenant_id,
 
-    ))
-
-    conn.commit()
-
-    cur.close()
-    conn.close()
+        ))
+        conn.commit()
+    except IntegrityError as exc:
+        conn.rollback()
+        raise ValueError(_duplicate_error(exc)) from exc
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
 
 
 def can_delete_vendor(id):
@@ -330,18 +417,43 @@ def can_delete_vendor(id):
 def delete_vendor(id):
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute("DELETE FROM vendors WHERE id=%s AND tenant_id=%s", (id, tid()))
-    conn.commit()
-    cur.close()
-    conn.close()
-    
-def search_vendors(q):
+    tenant_id = tid()
+    try:
+        cur.execute(
+            "SELECT id FROM vendors WHERE id=%s AND tenant_id=%s FOR UPDATE",
+            (id, tenant_id),
+        )
+        if not cur.fetchone():
+            raise ValueError("Vendor not found.")
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM purchases WHERE tenant_id=%s AND vendor_id=%s",
+            (tenant_id, id),
+        )
+        if cur.fetchone()["c"]:
+            raise ValueError("Cannot delete: this vendor has purchase orders.")
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM products WHERE tenant_id=%s AND vendor_id=%s",
+            (tenant_id, id),
+        )
+        if cur.fetchone()["c"]:
+            raise ValueError("Cannot delete: products are linked to this vendor.")
+        cur.execute("DELETE FROM vendors WHERE id=%s AND tenant_id=%s", (id, tenant_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def search_vendors(q, active_only=True, limit=SEARCH_LIMIT):
     conn = get_db_connection()
     cur = conn.cursor()
 
     like = f"%{(q or '').strip().lower()}%"
-
-    cur.execute("""
+    limit = max(1, min(int(limit or SEARCH_LIMIT), 25))
+    sql = """
         SELECT
             id,
             vendor_code,
@@ -354,16 +466,22 @@ def search_vendors(q):
             OR LOWER(IFNULL(vendor_code, '')) LIKE %s
             OR IFNULL(phone, '') LIKE %s
         )
-        ORDER BY name
-        LIMIT 15
-    """, (tid(), like, like, like))
+    """
+    params = [tid(), like, like, like]
+    if active_only:
+        sql += " AND LOWER(IFNULL(status, 'active'))='active'"
+    sql += " ORDER BY name LIMIT %s"
+    params.append(limit)
 
+    cur.execute(sql, params)
     vendors = cur.fetchall()
 
     cur.close()
     conn.close()
 
     return vendors
+
+
 def create_vendor(name, phone="", email="", address=""):
     conn = get_db_connection()
     cur = conn.cursor()
@@ -378,6 +496,7 @@ def create_vendor(name, phone="", email="", address=""):
     conn.close()
     return vendor_id
 
+
 def get_vendor_email(vendor_id):
     conn = get_db_connection()
     cur = conn.cursor()
@@ -389,38 +508,6 @@ def get_vendor_email(vendor_id):
     conn.close()
 
     return row["email"] if row and row["email"] else None
-# ==========================================
-# Generate Vendor Code
-# ==========================================
-
-def generate_vendor_code():
-
-    conn = get_db_connection()
-    cur = conn.cursor()
-
-    cur.execute("""
-
-        SELECT MAX(id) AS max_id
-
-        FROM vendors
-        WHERE tenant_id=%s
-
-    """, (tid(),))
-
-    row = cur.fetchone()
-
-    next_id = 1
-
-    if row and row["max_id"]:
-
-        next_id = row["max_id"] + 1
-
-    vendor_code = f"VEN{next_id:06d}"
-
-    cur.close()
-    conn.close()
-
-    return vendor_code
 
 
 def ensure_vendor_by_name(name, phone=None):
@@ -448,12 +535,12 @@ def ensure_vendor_by_name(name, phone=None):
                 )
                 conn.commit()
             return row["id"]
-        code = generate_vendor_code()
+        code = _next_vendor_code(cur, tid())
         cur.execute(
             """
             INSERT INTO vendors
             (tenant_id, vendor_code, name, email, phone, gst_number, address, city, state, pincode, status)
-            VALUES (%s, %s, %s, NULL, %s, NULL, NULL, NULL, NULL, NULL, 'Active')
+            VALUES (%s, %s, %s, NULL, %s, NULL, NULL, NULL, NULL, NULL, 'active')
             """,
             (tid(), code, name, phone),
         )
@@ -465,6 +552,7 @@ def ensure_vendor_by_name(name, phone=None):
     finally:
         cur.close()
         conn.close()
+
 
 def get_vendor_by_id(id):
 
@@ -487,9 +575,7 @@ def get_vendor_by_id(id):
     conn.close()
 
     return vendor
-# ==========================================
-# Check Duplicate Vendor
-# ==========================================
+
 
 def check_duplicate_vendor(
     email,
@@ -502,10 +588,13 @@ def check_duplicate_vendor(
     cur = conn.cursor()
     tenant_id = tid()
 
-    def exists(column, value):
+    def exists(column, value, case_insensitive=False):
         if not value:
             return False
-        sql = f"SELECT id FROM vendors WHERE tenant_id=%s AND {column}=%s"
+        if case_insensitive:
+            sql = f"SELECT id FROM vendors WHERE tenant_id=%s AND LOWER({column})=LOWER(%s)"
+        else:
+            sql = f"SELECT id FROM vendors WHERE tenant_id=%s AND {column}=%s"
         params = [tenant_id, value]
         if exclude_id:
             sql += " AND id<>%s"
@@ -514,7 +603,7 @@ def check_duplicate_vendor(
         cur.execute(sql, params)
         return cur.fetchone() is not None
 
-    email_exists = exists("email", email)
+    email_exists = exists("email", email, case_insensitive=True)
     phone_exists = exists("phone", phone)
     gst_exists = exists("gst_number", gst_number) if gst_number else False
 

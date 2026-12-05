@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import csrf_input %}
+{% set form = form or {} %}
 {% block title %}Edit vendor — VERA ERP{% endblock %}
 {% block page_title %}Vendors{% endblock %}
 {% block content %}
@@ -57,7 +58,7 @@
                             type="text"
                             name="name"
                             class="form-control"
-                            value="{{ request.form.get('name', vendor.name) }}"
+                            value="{{ form.name }}"
                             required>
 
                     </div>
@@ -81,7 +82,7 @@
                             name="phone"
                             maxlength="10"
                             class="form-control"
-                            value="{{ request.form.get('phone', vendor.phone) }}"
+                            value="{{ form.phone }}"
                             required>
 
                     </div>
@@ -102,7 +103,7 @@
                             class="form-control"
                             maxlength="100"
                             placeholder="Enter Email Address"
-                            value="{{ request.form.get('email','') }}">
+                            value="{{ form.email }}">
 
                     </div>
 
@@ -121,7 +122,7 @@
                             name="gst_number"
                             maxlength="15"
                             class="form-control text-uppercase"
-                            value="{{ request.form.get('gst_number', vendor.gst_number) }}">
+                            value="{{ form.gst_number }}">
 
                     </div>
 
@@ -145,7 +146,7 @@
     maxlength="6"
     inputmode="numeric"
     class="form-control"
-    value="{{ vendor.pincode }}"
+    value="{{ form.pincode }}"
     oninput="this.value=this.value.replace(/[^0-9]/g,''); if(this.value.length===6) fetchLocationByPin();">
 
                     </div>
@@ -165,7 +166,7 @@
                             name="city"
                             class="form-control"
                             readonly
-                            value="{{ vendor.city }}">
+                            value="{{ form.city }}">
 
                     </div>
 
@@ -185,7 +186,7 @@
                             name="state"
                             class="form-control"
                             readonly
-                            value="{{ vendor.state }}">
+                            value="{{ form.state }}">
 
                     </div>
 
@@ -206,7 +207,7 @@
                     <textarea
                         name="address"
                         rows="4"
-                        class="form-control">{{ request.form.get('address', vendor.address) }}</textarea>
+                        class="form-control">{{ form.address }}</textarea>
 
                 </div>
 
@@ -228,7 +229,7 @@
 
                             <option
                                 value="active"
-                                {% if request.form.get('status', vendor.status)|lower == 'active' %}
+                                {% if form.status|lower == 'active' %}
                                 selected
                                 {% endif %}>
 
@@ -238,7 +239,7 @@
 
                             <option
                                 value="inactive"
-                                {% if request.form.get('status', vendor.status)|lower == 'inactive' %}
+                                {% if form.status|lower == 'inactive' %}
                                 selected
                                 {% endif %}>
 

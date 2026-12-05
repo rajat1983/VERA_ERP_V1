@@ -26,119 +26,26 @@ function confirmVendorCancel(url) {
 
 }
 
+let vendorSearchTimer = null;
+
 function autoSearchVendor() {
-
-    const q = document.getElementById("vendorSearch").value;
-
-    fetch("/vendor-search?q=" + encodeURIComponent(q))
-
-        .then(response => response.json())
-
-        .then(data => {
-
-            let rows = "";
-
-            if (data.length === 0) {
-
-                rows = `
-
-                    <tr>
-
-                        <td colspan="9" class="text-center py-4 text-danger fw-bold">
-
-                            <i class="bi bi-search me-2"></i>
-
-                            No Record Found
-
-                        </td>
-
-                    </tr>
-
-                `;
-
-            } else {
-
-                data.forEach((vr, index) => {
-
-                    rows += `
-
-                        <tr>
-
-                            <td>${index + 1}</td>
-
-                            <td><strong>${veraEscapeHtml(vr.vendor_code ?? "-")}</strong></td>
-
-                            <td>${veraEscapeHtml(vr.name ?? "-")}</td>
-
-                            <td>${veraEscapeHtml(vr.phone ?? "-")}</td>
-
-                            <td>${veraEscapeHtml(vr.email ?? "-")}</td>
-
-                            <td>${veraEscapeHtml(vr.gst_number ?? "-")}</td>
-
-                            <td>${veraEscapeHtml(vr.city ?? "-")}</td>
-
-                            <td class="text-center">
-
-                                ${
-                                    vr.status.toLowerCase() === "active"
-
-                                    ? '<span class="badge bg-success">Active</span>'
-
-                                    : '<span class="badge bg-danger">Inactive</span>'
-                                }
-
-                            </td>
-
-                            <td class="text-center text-nowrap">
-
-                                <div class="d-inline-flex flex-nowrap align-items-center gap-1">
-
-                                    <a href="/vendors/view/${vr.id}"
-                                       class="btn btn-info btn-sm"
-                                       title="View">
-                                        <i class="bi bi-eye"></i>
-                                    </a>
-
-                                    ${window.veraCan && window.veraCan.edit ? `
-                                    <a href="/vendors/edit/${vr.id}"
-                                       class="btn btn-warning btn-sm"
-                                       title="Edit">
-                                        <i class="bi bi-pencil-square"></i>
-                                    </a>` : ""}
-
-                                    ${window.veraCan && window.veraCan.delete ? `
-                                    <button
-                                        type="button"
-                                        class="btn btn-danger btn-sm"
-                                        onclick="confirmVendorDelete(${vr.id})"
-                                        title="Delete">
-                                        <i class="bi bi-trash"></i>
-                                    </button>` : ""}
-
-                                </div>
-
-                            </td>
-
-                        </tr>
-
-                    `;
-
-                });
-
-            }
-
-            document.getElementById("vendorTable").innerHTML = rows;
-
-        })
-
-        .catch(error => {
-
-            console.error(error);
-
-        });
-
+    const input = document.getElementById("vendorSearch");
+    if (!input) {
+        return;
+    }
+    clearTimeout(vendorSearchTimer);
+    vendorSearchTimer = setTimeout(function () {
+        const base = input.getAttribute("data-vendors-url") || "/vendors";
+        const q = (input.value || "").trim();
+        const url = new URL(base, window.location.origin);
+        if (q) {
+            url.searchParams.set("q", q);
+        }
+        url.searchParams.set("page", "1");
+        window.location.href = url.pathname + (url.search || "");
+    }, 400);
 }
+
 function confirmVendorSubmit(event) {
 
     event.preventDefault();
@@ -171,76 +78,58 @@ function confirmVendorSubmit(event) {
     });
 
 }
-async function searchVendor() {
 
+function searchVendor() {
     const input = document.getElementById("vendor_input");
     const hidden = document.getElementById("vendor_id");
     const list = document.getElementById("vendor_suggestions");
+    if (!input || !hidden || !list) {
+        return;
+    }
 
     const q = input.value.trim();
-
-    list.innerHTML = "";
+    list.replaceChildren();
 
     if (q.length < 2) {
         return;
     }
 
-    try {
-
-        const response = await fetch(
-            `/api/vendors/search?q=${encodeURIComponent(q)}`
-        );
-
-        const vendors = await response.json();
-
-        if (!vendors.length) {
-
-            list.innerHTML = `
-                <button
-                    type="button"
-                    class="list-group-item list-group-item-action text-danger">
-                    No Vendor Found
-                </button>
-            `;
-
-            return;
-        }
-
-        vendors.forEach(v => {
-
-            const btn = document.createElement("button");
-
-            btn.type = "button";
-
-            btn.className =
-                "list-group-item list-group-item-action";
-
-            btn.innerHTML = `
-                <strong>${v.vendor_code ?? ""}</strong>
-                ${v.vendor_code ? " - " : ""}
-                ${v.name}
-            `;
-
-            btn.onclick = function () {
-
-                input.value = `${v.vendor_code ?? ""} ${v.name}`.trim();
-
-                hidden.value = v.id;
-
-                list.innerHTML = "";
-
-            };
-
-            list.appendChild(btn);
-
+    fetch("/api/vendors/search?q=" + encodeURIComponent(q))
+        .then(function (response) { return response.json(); })
+        .then(function (vendors) {
+            list.replaceChildren();
+            if (!vendors.length) {
+                const empty = document.createElement("button");
+                empty.type = "button";
+                empty.className = "list-group-item list-group-item-action text-danger";
+                empty.textContent = "No Vendor Found";
+                list.appendChild(empty);
+                return;
+            }
+            vendors.forEach(function (v) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "list-group-item list-group-item-action";
+                const code = v.vendor_code || "";
+                const name = v.name || "";
+                const strong = document.createElement("strong");
+                strong.textContent = code;
+                btn.appendChild(strong);
+                if (code) {
+                    btn.appendChild(document.createTextNode(" - "));
+                }
+                btn.appendChild(document.createTextNode(name));
+                btn.addEventListener("click", function () {
+                    input.value = (code + " " + name).trim();
+                    hidden.value = v.id;
+                    list.replaceChildren();
+                });
+                list.appendChild(btn);
+            });
+        })
+        .catch(function (err) {
+            console.error(err);
         });
-
-    } catch (err) {
-
-        console.error(err);
-
-    }
-
 }
 
 
