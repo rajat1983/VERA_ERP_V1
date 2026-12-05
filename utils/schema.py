@@ -92,6 +92,31 @@ def _ensure_line_unit_cost(cur):
             )
 
 
+def _ensure_stock_qty_decimal(cur):
+    """Keep product stock quantities as DECIMAL so fractional units are not truncated."""
+    if not _has_table(cur, "products") or not _has_column(cur, "products", "stock_qty"):
+        return
+    cur.execute(
+        """
+        SELECT DATA_TYPE, NUMERIC_SCALE
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'products'
+          AND COLUMN_NAME = 'stock_qty'
+        """
+    )
+    col = cur.fetchone()
+    if not col:
+        return
+    data_type = (col["DATA_TYPE"] or "").lower()
+    scale = col.get("NUMERIC_SCALE")
+    if data_type in ("decimal", "numeric") and int(scale or 0) >= 3:
+        return
+    cur.execute(
+        "ALTER TABLE products MODIFY COLUMN stock_qty DECIMAL(12,3) NOT NULL DEFAULT 0"
+    )
+
+
 def _ensure_varchar(cur, table, column, length, default=None):
     """Widen ENUM/short VARCHAR so shop-defined values are not truncated (MySQL 1265)."""
     cur.execute(
@@ -265,6 +290,7 @@ def ensure_schema():
             _add_column(cur, "products", "barcode", "barcode VARCHAR(80) DEFAULT NULL")
             _add_column(cur, "products", "mrp", "mrp DECIMAL(12,2) DEFAULT NULL")
             _add_column(cur, "products", "low_stock_threshold", "low_stock_threshold INT NOT NULL DEFAULT 0")
+            _ensure_stock_qty_decimal(cur)
             _add_column(cur, "products", "description", "description TEXT")
             if _has_column(cur, "products", "notes"):
                 cur.execute("ALTER TABLE products DROP COLUMN notes")
@@ -757,18 +783,10 @@ def _ensure_tenants(cur):
         )
 
     if _has_table(cur, "products"):
-        for idx in _indexes_on_column(cur, "products", "sku"):
-            if idx["NON_UNIQUE"] == 0 and idx["INDEX_NAME"] != "uq_products_tenant_sku":
-                cur.execute(
-                    """
-                    SELECT COUNT(DISTINCT COLUMN_NAME) AS c FROM information_schema.STATISTICS
-                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME='products' AND INDEX_NAME=%s
-                    """,
-                    (idx["INDEX_NAME"],),
-                )
-                if cur.fetchone()["c"] == 1:
-                    _drop_index(cur, "products", idx["INDEX_NAME"])
-        _ensure_unique(cur, "products", "uq_products_tenant_sku", ("tenant_id", "sku"))
+        _drop_single_column_uniques(cur, "products", "sku", {"uq_products_tenant_sku"})
+        if _has_column(cur, "products", "barcode"):
+            cur.execute("UPDATE products SET barcode=NULL WHERE barcode=''")
+        _ensure_unique_if_clean(cur, "products", "uq_products_tenant_sku", ("tenant_id", "sku"))
 
     if _has_table(cur, "customers"):
         for idx in _indexes_on_column(cur, "customers", "customer_code"):

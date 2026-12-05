@@ -12,7 +12,7 @@
             <p>Inventory, pricing, and tax used on sales and purchases.</p>
         </div>
         {% if can('create', 'product') %}
-        <a href="/products/add" class="btn btn-primary">
+        <a href="{{ url_for('product.add_product') }}" class="btn btn-primary">
             <i class="bi bi-plus-circle"></i>
             Add product
         </a>
@@ -46,7 +46,7 @@
 
                             <h2 class="fw-bold mt-2">
 
-                                {{ total }}
+                                {{ kpis.total }}
 
                             </h2>
 
@@ -89,7 +89,7 @@
 
                             <h2 class="fw-bold text-success mt-2">
 
-                                {{ products|selectattr('status','equalto','active')|list|length }}
+                                {{ kpis.active }}
 
                             </h2>
 
@@ -132,7 +132,7 @@
 
                             <h2 class="fw-bold text-warning mt-2">
 
-                                {{ products|selectattr('stock_qty','le',20)|list|length }}
+                                {{ kpis.low_stock }}
 
                             </h2>
 
@@ -175,7 +175,7 @@
 
                             <h4 class="fw-bold text-primary mt-3">
 
-                                Coming Soon
+                                ₹ {{ "%.2f"|format(kpis.inventory_value or 0) }}
 
                             </h4>
 
@@ -248,7 +248,7 @@
 
                     <div class="col-lg-2 d-grid">
 
-                        <a href="/products"
+                        <a href="{{ url_for('product.index') }}"
                            class="btn btn-outline-secondary">
 
                             <i class="bi bi-arrow-clockwise"></i>
@@ -429,7 +429,7 @@
 
         </span>
 
-    {% elif p.stock_qty <= p.reorder_level %}
+    {% elif p.stock_qty <= (p.low_stock_threshold if p.low_stock_threshold else p.reorder_level) %}
 
         <span class="badge bg-warning text-dark">
 
@@ -480,7 +480,7 @@
                 <div class="btn-group btn-group-sm">
 
                     <a
-                        href="/products/view/{{ p.id }}"
+                        href="{{ url_for('product.view_product', id=p.id) }}"
                         class="btn btn-outline-primary"
                         title="View">
 
@@ -490,7 +490,7 @@
 
                     {% if can('edit', 'product') %}
                     <a
-                        href="/products/edit/{{ p.id }}"
+                        href="{{ url_for('product.edit_product', id=p.id) }}"
                         class="btn btn-outline-warning"
                         title="Edit">
 
@@ -528,7 +528,7 @@
 
                         <strong>
 
-                            {{ ((page-1)*10)+1 }}
+                            {{ ((page-1)*per_page)+1 if total else 0 }}
 
                         </strong>
 
@@ -536,13 +536,13 @@
 
                         <strong>
 
-                            {% if page*10 > total %}
+                            {% if page * per_page > total %}
 
                                 {{ total }}
 
                             {% else %}
 
-                                {{ page*10 }}
+                                {{ page * per_page }}
 
                             {% endif %}
 
@@ -574,7 +574,7 @@
 
                                 <a class="page-link"
 
-                                   href="?page={{ page-1 }}&q={{ q }}">
+                                   href="{{ url_for('product.index', page=page-1, q=q, limit=per_page) }}">
 
                                     <i class="bi bi-chevron-left"></i>
 
@@ -590,7 +590,7 @@
 
                                 <a class="page-link"
 
-                                   href="?page={{ p }}&q={{ q }}">
+                                   href="{{ url_for('product.index', page=p, q=q, limit=per_page) }}">
 
                                     {{ p }}
 
@@ -606,7 +606,7 @@
 
                                 <a class="page-link"
 
-                                   href="?page={{ page+1 }}&q={{ q }}">
+                                   href="{{ url_for('product.index', page=page+1, q=q, limit=per_page) }}">
 
                                     <i class="bi bi-chevron-right"></i>
 

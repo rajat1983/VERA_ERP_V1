@@ -1,5 +1,6 @@
 import os
 import time
+import uuid
 
 from flask import current_app
 from werkzeug.utils import secure_filename
@@ -53,8 +54,28 @@ def save_image(file_storage, folder_parts, stem, allowed=None):
         raise ValueError("Image must be 2 MB or smaller.")
     if size and not _magic_ok(head, ext):
         raise ValueError("Image file does not match its extension.")
-    name = "%s_%s%s" % (stem, int(time.time()), ext)
+    name = "%s_%s_%s%s" % (stem, int(time.time()), uuid.uuid4().hex[:12], ext)
     folder = os.path.join(current_app.static_folder, *folder_parts)
     os.makedirs(folder, exist_ok=True)
     file_storage.save(os.path.join(folder, name))
     return name
+
+
+def delete_product_image(filename):
+    """Remove a product image stored under static/uploads/products. Ignores missing files."""
+    if not filename:
+        return
+    name = os.path.basename(str(filename).replace("\\", "/"))
+    if not name or name in (".", ".."):
+        return
+    folder = os.path.join(current_app.static_folder, "uploads", "products")
+    path = os.path.abspath(os.path.join(folder, name))
+    root = os.path.abspath(folder)
+    if not path.startswith(root + os.sep) and path != root:
+        return
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return
+    except OSError:
+        return

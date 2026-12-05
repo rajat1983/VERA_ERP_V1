@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 
 from db import get_db_connection
 from models import product_model, vendor_model
+from utils.product_validate import parse_money, parse_nonneg_int, parse_qty, parse_tax_rate
 from utils.tenant import current_tenant_id
 
 COLUMNS = (
@@ -199,6 +200,7 @@ def import_rows(rows):
     created_lookups = {"category": 0, "unit": 0, "product_type": 0, "vendor": 0}
     seen_names = set()
     seen_skus = set()
+    seen_barcodes = set()
     if len(rows) > MAX_ROWS:
         return {
             "created": 0,
@@ -215,13 +217,13 @@ def import_rows(rows):
             key = name.lower()
             if key in seen_names or product_model.product_name_exists(name):
                 raise ValueError("Product name already exists.")
-            cost = _decimal(row.get("cost_price"), "cost_price", required=True)
-            selling = _decimal(row.get("selling_price"), "selling_price", required=True)
+            cost = parse_money(row.get("cost_price"), "cost_price", required=True)
+            selling = parse_money(row.get("selling_price"), "selling_price", required=True)
             sku = (row.get("sku") or "").strip() or product_model.generate_product_code()
             if sku.lower() in seen_skus or product_model.sku_exists(sku):
                 raise ValueError("SKU already exists.")
             barcode = (row.get("barcode") or "").strip() or sku
-            if product_model.barcode_exists(barcode):
+            if barcode.lower() in seen_barcodes or product_model.barcode_exists(barcode):
                 raise ValueError("Barcode already exists.")
             status = (row.get("status") or "active").strip().lower()
             if status not in ("active", "inactive"):
@@ -283,13 +285,13 @@ def import_rows(rows):
                     "image": None,
                     "cost_price": cost,
                     "selling_price": selling,
-                    "mrp": _decimal(row.get("mrp"), "mrp"),
-                    "stock_qty": _int(row.get("stock_qty"), "stock_qty", 0),
-                    "reorder_level": _int(row.get("reorder_level"), "reorder_level", 0),
-                    "low_stock_threshold": _int(
+                    "mrp": parse_money(row.get("mrp"), "mrp", allow_none=True),
+                    "stock_qty": parse_qty(row.get("stock_qty"), "stock_qty", default=0),
+                    "reorder_level": parse_nonneg_int(row.get("reorder_level"), "reorder_level", 0),
+                    "low_stock_threshold": parse_nonneg_int(
                         row.get("low_stock_threshold"), "low_stock_threshold", 0
                     ),
-                    "tax_rate": _decimal(row.get("tax_rate"), "tax_rate") or 0,
+                    "tax_rate": parse_tax_rate(row.get("tax_rate")),
                     "hsn_code": (row.get("hsn_code") or "").strip(),
                     "unit": unit,
                     "product_type": resolved_type,
@@ -300,6 +302,7 @@ def import_rows(rows):
             )
             seen_names.add(key)
             seen_skus.add(sku.lower())
+            seen_barcodes.add(barcode.lower())
             created += 1
         except Exception as exc:
             errors.append("Row %s: %s" % (line_no, exc))

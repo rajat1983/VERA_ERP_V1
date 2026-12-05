@@ -1,6 +1,9 @@
 import re
 
+from pymysql.err import IntegrityError
+
 from db import get_db_connection
+from utils.product_validate import validate_product_numbers
 from utils.tenant import current_tenant_id
 
 
@@ -29,6 +32,24 @@ def _num(value, default=0):
     if value is None or str(value).strip() == "":
         return default
     return value
+
+
+def _search_like(search):
+    return "%%%s%%" % (search or "")
+
+
+def _product_list_where_sql():
+    return """
+        p.tenant_id=%s
+        AND (p.name LIKE %s OR p.sku LIKE %s OR IFNULL(v.name, '') LIKE %s)
+    """
+
+
+def _low_stock_sql(alias=""):
+    prefix = ("%s." % alias) if alias else ""
+    return (
+        "{p}stock_qty <= IFNULL(NULLIF({p}low_stock_threshold, 0), IFNULL({p}reorder_level, 0))"
+    ).format(p=prefix)
 
 # created for Sale entry
 def get_products(tenant_id=None):
@@ -77,45 +98,34 @@ def get_all_products(search, limit, offset, tenant_id=None):
     conn = get_db_connection()
     cur = conn.cursor()
     tid = _tid(tenant_id)
+    like = _search_like(search)
 
-    like = f"%{search}%"
-
-    cur.execute(""" SELECT 
-    p.id,
-    p.vendor_id,
-    p.name,
-    p.image,
-    p.sku,
-    p.cost_price,
-    p.selling_price,
-    p.stock_qty,
-    p.reorder_level,
-    p.status,
-
-    v.name AS vendor_name
-
-FROM products p
-
-LEFT JOIN vendors v
-ON p.vendor_id = v.id AND v.tenant_id = p.tenant_id
-
-WHERE p.tenant_id=%s
-    AND (p.name LIKE %s OR p.sku LIKE %s OR v.name LIKE %s)
-
-ORDER BY p.id DESC
-
-LIMIT %s OFFSET %s
-
-""",
-
-(
-    tid,
-    like,
-    like,
-    like,
-    limit,
-    offset
-))
+    cur.execute(
+        """
+        SELECT
+            p.id,
+            p.vendor_id,
+            p.name,
+            p.image,
+            p.sku,
+            p.cost_price,
+            p.selling_price,
+            p.stock_qty,
+            p.reorder_level,
+            p.low_stock_threshold,
+            p.status,
+            v.name AS vendor_name
+        FROM products p
+        LEFT JOIN vendors v
+            ON p.vendor_id = v.id AND v.tenant_id = p.tenant_id
+        WHERE """
+        + _product_list_where_sql()
+        + """
+        ORDER BY p.id DESC
+        LIMIT %s OFFSET %s
+        """,
+        (tid, like, like, like, limit, offset),
+    )
 
     data = cur.fetchall()
 
@@ -127,21 +137,57 @@ LIMIT %s OFFSET %s
 def get_product_count(search):
     conn = get_db_connection()
     cur = conn.cursor()
-    like = f"%{search}%"
-
+    like = _search_like(search)
     tid = _tid()
-    cur.execute("""
+    cur.execute(
+        """
         SELECT COUNT(*) AS total
-        FROM products
-        WHERE tenant_id=%s AND (name LIKE %s OR sku LIKE %s)
-    """, (tid, like, like))
-
+        FROM products p
+        LEFT JOIN vendors v
+            ON p.vendor_id = v.id AND v.tenant_id = p.tenant_id
+        WHERE """
+        + _product_list_where_sql(),
+        (tid, like, like, like),
+    )
     total = cur.fetchone()["total"]
     cur.close()
     conn.close()
     return total
 
+
+def get_catalogue_kpis(tenant_id=None):
+    """Tenant-wide catalogue totals, independent of search and pagination."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    tid = _tid(tenant_id)
+    cur.execute(
+        """
+        SELECT
+            COUNT(*) AS total,
+            IFNULL(SUM(LOWER(IFNULL(status, 'active')) = 'active'), 0) AS active,
+            IFNULL(SUM("""
+        + _low_stock_sql()
+        + """), 0) AS low_stock,
+            IFNULL(SUM(IFNULL(stock_qty, 0) * IFNULL(cost_price, 0)), 0) AS inventory_value
+        FROM products
+        WHERE tenant_id=%s
+        """,
+        (tid,),
+    )
+    row = cur.fetchone() or {}
+    cur.close()
+    conn.close()
+    return {
+        "total": int(row.get("total") or 0),
+        "active": int(row.get("active") or 0),
+        "low_stock": int(row.get("low_stock") or 0),
+        "inventory_value": row.get("inventory_value") or 0,
+    }
+
 def add_product(data):
+    data = validate_product_numbers(data, opening_stock=True)
+    barcode = _blank(data.get("barcode")) or data["sku"]
+    assert_sku_barcode_unique(data["sku"], barcode)
 
     conn = get_db_connection()
     cur = conn.cursor()
@@ -186,7 +232,7 @@ def add_product(data):
             _blank(data.get("short_name")),
             _blank(data.get("brand")),
             data["sku"],
-            _blank(data.get("barcode")) or data["sku"],
+            barcode,
             data["image"],
             _num(data.get("cost_price"), 0),
             _num(data.get("selling_price"), 0),
@@ -217,7 +263,9 @@ def add_product(data):
 
         print("Database Error :", e)
 
-        raise e
+        if isinstance(e, IntegrityError):
+            raise ValueError("SKU or barcode already exists for this shop.") from e
+        raise
 
     finally:
 
@@ -250,9 +298,13 @@ def get_product_by_id(id):
     conn.close()
     return row
 def update_product(id, data):
+    data = validate_product_numbers(data, opening_stock=False)
+    barcode = _blank(data.get("barcode"))
+    assert_sku_barcode_unique(data["sku"], barcode, exclude_id=id)
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute("""
+    try:
+        cur.execute("""
         UPDATE products SET
             name=%s,
             short_name=%s,
@@ -274,7 +326,7 @@ def update_product(id, data):
         _blank(data.get("short_name")),
         _blank(data.get("brand")),
         data["sku"],
-        _blank(data.get("barcode")),
+        barcode,
         data["image"],
         data["reorder_level"],
         _num(data.get("low_stock_threshold"), 0),
@@ -287,9 +339,24 @@ def update_product(id, data):
         id,
         _tid(),
     ))
-    conn.commit()
-    cur.close()
-    conn.close()
+        if cur.rowcount == 0:
+            cur.execute(
+                "SELECT id FROM products WHERE id=%s AND tenant_id=%s",
+                (id, _tid()),
+            )
+            if not cur.fetchone():
+                conn.rollback()
+                raise ValueError("Product not found.")
+        conn.commit()
+    except IntegrityError as e:
+        conn.rollback()
+        raise ValueError("SKU or barcode already exists for this shop.") from e
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
     ensure_category(data.get("category"))
     ensure_brand(data.get("brand"))
     return True
@@ -303,20 +370,23 @@ def delete_product(id):
     cur.close()
     conn.close()
 
-def product_search(q):
+def product_search(q, active_only=True):
     conn = get_db_connection()
     cur = conn.cursor()
     like = f"%{(q or '').strip().lower()}%"
+    status_sql = " AND LOWER(IFNULL(status, 'active')) = 'active'" if active_only else ""
     cur.execute(
         """
-        SELECT id, name, cost_price, selling_price, mrp, tax_rate, stock_qty, sku, barcode, unit
+        SELECT id, name, cost_price, selling_price, mrp, tax_rate, stock_qty, sku, barcode, unit, status
         FROM products
         WHERE tenant_id=%s AND (
             LOWER(name) LIKE %s
             OR LOWER(IFNULL(sku, '')) LIKE %s
             OR LOWER(IFNULL(barcode, '')) LIKE %s
             OR LOWER(IFNULL(short_name, '')) LIKE %s
-        )
+        )"""
+        + status_sql
+        + """
         ORDER BY name
         LIMIT 15
         """,
@@ -411,10 +481,12 @@ def generate_product_code():
     next_id = cur.fetchone()["next_id"]
 
     product_code = f"{prefix}{next_id:06d}"
-
+    n = int(next_id)
     cur.close()
     conn.close()
-
+    while sku_exists(product_code):
+        n += 1
+        product_code = f"{prefix}{n:06d}"
     return product_code
 def product_name_exists(name, exclude_id=None):
 
@@ -448,44 +520,72 @@ def product_name_exists(name, exclude_id=None):
     return product is not None
 
 
-def sku_exists(sku):
+def sku_exists(sku, exclude_id=None):
     sku = (sku or "").strip()
     if not sku:
         return False
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute(
-        """
-        SELECT id FROM products
-        WHERE tenant_id=%s AND LOWER(sku)=LOWER(%s)
-        LIMIT 1
-        """,
-        (_tid(), sku),
-    )
+    if exclude_id:
+        cur.execute(
+            """
+            SELECT id FROM products
+            WHERE tenant_id=%s AND LOWER(sku)=LOWER(%s) AND id<>%s
+            LIMIT 1
+            """,
+            (_tid(), sku, exclude_id),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id FROM products
+            WHERE tenant_id=%s AND LOWER(sku)=LOWER(%s)
+            LIMIT 1
+            """,
+            (_tid(), sku),
+        )
     row = cur.fetchone()
     cur.close()
     conn.close()
     return row is not None
 
 
-def barcode_exists(barcode):
+def barcode_exists(barcode, exclude_id=None):
     barcode = (barcode or "").strip()
     if not barcode:
         return False
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute(
-        """
-        SELECT id FROM products
-        WHERE tenant_id=%s AND barcode=%s
-        LIMIT 1
-        """,
-        (_tid(), barcode),
-    )
+    if exclude_id:
+        cur.execute(
+            """
+            SELECT id FROM products
+            WHERE tenant_id=%s AND barcode=%s AND id<>%s
+            LIMIT 1
+            """,
+            (_tid(), barcode, exclude_id),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id FROM products
+            WHERE tenant_id=%s AND barcode=%s
+            LIMIT 1
+            """,
+            (_tid(), barcode),
+        )
     row = cur.fetchone()
     cur.close()
     conn.close()
     return row is not None
+
+
+def assert_sku_barcode_unique(sku, barcode=None, exclude_id=None):
+    if sku_exists(sku, exclude_id=exclude_id):
+        raise ValueError("SKU already exists for this shop.")
+    code = (barcode or "").strip()
+    if code and barcode_exists(code, exclude_id=exclude_id):
+        raise ValueError("Barcode already exists for this shop.")
 
 
 def search_categories(q=""):

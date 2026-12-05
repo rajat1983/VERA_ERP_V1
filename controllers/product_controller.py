@@ -16,7 +16,8 @@ from flask import (
 )
 from models import product_model
 from utils.product_import import import_rows, parse_upload, sample_csv_bytes
-from utils.uploads import save_product_image
+from utils.product_validate import parse_limit, parse_page, validate_product_numbers
+from utils.uploads import delete_product_image, save_product_image
 
 product_bp = Blueprint("product", __name__)
 
@@ -46,81 +47,50 @@ def _product_form_data(image_name):
     }
 @product_bp.route("/products")
 def index():
-    page = int(request.args.get("page", 1))
     search = request.args.get("q", "")
-    per_page = 10
-    offset = (page - 1) * per_page
-
-    #total_products = len(products)
-   # total_units = sum([p["stock_qty"] for p in products])
-    products = product_model.get_all_products(search, per_page, offset)
+    page = parse_page(request.args.get("page", 1))
+    per_page = parse_limit(request.args.get("limit", 10))
     total = product_model.get_product_count(search)
-    total_pages = (total + per_page - 1) // per_page
-
+    total_pages = (total + per_page - 1) // per_page if total else 1
+    if page > total_pages:
+        page = total_pages
+    offset = (page - 1) * per_page
+    products = product_model.get_all_products(search, per_page, offset)
+    kpis = product_model.get_catalogue_kpis()
 
     return render_template(
-    "products/list.html",
-    products=products,
-    page=page,
-    total_pages=total_pages,
-    total=total,
-    q=search
-)
+        "products/list.html",
+        products=products,
+        page=page,
+        per_page=per_page,
+        total_pages=total_pages,
+        total=total,
+        q=search,
+        kpis=kpis,
+    )
 
 
 @product_bp.route("/products/add", methods=["GET", "POST"])
 def add_product():
+    _require_product_write("create") if request.method == "POST" else None
 
     vendors = product_model.get_vendors()
     product_code = product_model.generate_product_code()
 
     if request.method == "POST":
-
+        image_name = None
         try:
-
-            # -----------------------------
-            # Upload Image
-            # -----------------------------
             image_name = save_product_image(request.files.get("image"), session.get("tenant_id"))
-
-            # -----------------------------
-            # Prepare Data
-            # -----------------------------
-            data = _product_form_data(image_name)
+            data = validate_product_numbers(_product_form_data(image_name), opening_stock=True)
 
             if not (data.get("unit") or "").strip():
-                flash("Unit is required.", "danger")
-                return render_template(
-                    "products/add.html",
-                    vendors=vendors,
-                    product_code=product_code,
-                )
+                raise ValueError("Unit is required.")
             if not (data.get("product_type") or "").strip():
-                flash("Product type is required.", "danger")
-                return render_template(
-                    "products/add.html",
-                    vendors=vendors,
-                    product_code=product_code,
-                )
-
-            # -----------------------------
-            # Duplicate Validation
-            # -----------------------------
+                raise ValueError("Product type is required.")
             if product_model.product_name_exists(data["name"]):
+                raise ValueError("Product name already exists.")
 
-                flash("Product name already exists.", "danger")
-
-                return render_template(
-                    "products/add.html",
-                    vendors=vendors,
-                    product_code=product_code,
-                )
-
-            # -----------------------------
-            # Save Product
-            # -----------------------------
             product_model.add_product(data)
-
             flash("Product Added Successfully.", "success")
 
             if request.form.get("action") == "another":
@@ -129,11 +99,9 @@ def add_product():
             return redirect(url_for("product.index"))
 
         except Exception as e:
-
+            delete_product_image(image_name)
             print("Product Add Error :", e)
-
             flash(f"Error : {e}", "danger")
-
             return render_template(
                 "products/add.html",
                 vendors=vendors,
@@ -162,6 +130,7 @@ def bulk_template_csv():
 
 @product_bp.route("/products/bulk-upload", methods=["POST"])
 def bulk_upload():
+    _require_product_write("create")
     vendors = product_model.get_vendors()
     product_code = product_model.generate_product_code()
     upload = request.files.get("bulk_file")
@@ -215,33 +184,34 @@ def edit_product(id):
         abort(404)
 
     if request.method == "POST":
-
-        # Keep existing image
+        _require_product_write("edit")
         image_name = product["image"]
+        new_image = None
+        try:
+            image = request.files.get("image")
+            if image and image.filename:
+                new_image = save_product_image(image, session.get("tenant_id"))
+                image_name = new_image
 
-        image = request.files.get("image")
-        if image and image.filename:
-            image_name = save_product_image(image, session.get("tenant_id"))
+            data = validate_product_numbers(_product_form_data(image_name), opening_stock=False)
+            if product_model.product_name_exists(data["name"], id):
+                raise ValueError("Product name already exists.")
 
-        data = _product_form_data(image_name)
-
-        # Duplicate Product Name Validation
-        if product_model.product_name_exists(data["name"], id):
-
-            flash("Product name already exists.", "danger")
-
+            product_model.update_product(id, data)
+            if new_image and product.get("image") and product["image"] != new_image:
+                delete_product_image(product["image"])
+            flash("Product Updated Successfully.", "success")
+            return redirect(url_for("product.index"))
+        except Exception as e:
+            if new_image:
+                delete_product_image(new_image)
+            flash(f"Error : {e}", "danger")
             return render_template(
                 "products/edit.html",
                 product=product,
                 vendors=vendors,
                 type_label=product_model.type_display_name(product.get("product_type")),
             )
-
-        product_model.update_product(id, data)
-
-        flash("Product Updated Successfully.", "success")
-
-        return redirect(url_for("product.index"))
 
     return render_template(
         "products/edit.html",
@@ -259,6 +229,7 @@ def categories():
 
 @product_bp.route("/products/categories/quick-add", methods=["POST"])
 def quick_add_category():
+    _require_product_write("create")
     data = request.get_json(silent=True) or request.form
     name = (data.get("name") or "").strip()
     try:
@@ -276,6 +247,7 @@ def units():
 
 @product_bp.route("/products/units/quick-add", methods=["POST"])
 def quick_add_unit():
+    _require_product_write("create")
     data = request.get_json(silent=True) or request.form
     name = (data.get("name") or "").strip()
     try:
@@ -293,6 +265,7 @@ def product_types():
 
 @product_bp.route("/products/types/quick-add", methods=["POST"])
 def quick_add_type():
+    _require_product_write("create")
     data = request.get_json(silent=True) or request.form
     name = (data.get("name") or "").strip()
     try:
@@ -310,6 +283,7 @@ def brands():
 
 @product_bp.route("/products/brands/quick-add", methods=["POST"])
 def quick_add_brand():
+    _require_product_write("create")
     data = request.get_json(silent=True) or request.form
     name = (data.get("name") or "").strip()
     try:
@@ -416,14 +390,17 @@ def masters_delete(kind, item_id):
 
 @product_bp.route("/products/delete/<int:id>", methods=["POST"])
 def delete(id):
-
+    _require_product_write("delete")
     can_delete, message = product_model.can_delete_product(id)
 
     if not can_delete:
         flash(message, "danger")
         return redirect(url_for("product.index"))
 
+    product = product_model.get_product(id)
     product_model.delete_product(id)
+    if product:
+        delete_product_image(product.get("image"))
 
     flash("Product deleted successfully.", "success")
 
@@ -448,12 +425,18 @@ def _jsonable_row(row):
 @product_bp.route("/product-search")
 def product_search():
     q = request.args.get("q", "")
-    products = product_model.product_search(q)
+    include_inactive = str(request.args.get("include_inactive") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    products = product_model.product_search(q, active_only=not include_inactive)
     return jsonify([_jsonable_row(row) for row in products])
 
 
 @product_bp.route("/api/products/quick-add", methods=["POST"])
 def api_quick_add_product():
+    _require_product_write("create")
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
     category = (data.get("category") or "").strip()

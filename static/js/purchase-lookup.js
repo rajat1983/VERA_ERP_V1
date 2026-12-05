@@ -454,7 +454,7 @@
             const panel = placeSuggestPanel(search);
             panel._owner = search;
             panel.innerHTML = "<div class='customer-suggest-item text-muted'>Searching…</div>";
-            fetch("/product-search?q=" + encodeURIComponent(query), {
+            fetch("/product-search?q=" + encodeURIComponent(query) + "&include_inactive=1", {
                 headers: { Accept: "application/json" }
             })
                 .then(function (res) {
