@@ -3,7 +3,7 @@
 **Scope:** `/purchases` add, edit, view, list, cancel.  
 **Branch:** `VERA_ERP_V4`  
 **Date:** 5 December 2026  
-**Status:** Listed P1 calculation, stock, validation, uniqueness, and P2 form/pagination items are resolved.
+**Status:** Listed P1 calculation, stock, validation, uniqueness, P2 form/pagination, and `/purchases/add` eligibility items are resolved.
 
 ## Findings
 
@@ -17,6 +17,11 @@
 | P1-5 | High | Vendor invoice uniqueness was a SELECT only (race-prone). Test/legacy DBs were missing `vendor_invoice_no`, `subtotal`, and even `purchase_items`. |
 | P2-1 | Medium | Failed Add/Edit re-rendered DB values (edit) or an empty line (add), dropping submitted header and lines. |
 | P2-2 | Medium | `page = int(request.args.get("page", 1))` 500s on non-numeric pages; invalid/zero/negative pages were not clamped. |
+| A-1 | High | New purchases accepted inactive products; `_prepare_purchase_item` only called `require_product`. |
+| A-2 | High | Purchase Quick Add Vendor could post `inactive` and then auto-select that vendor. |
+| A-3 | High | Service products could receive physical purchase stock movements. |
+| A-4 | Medium | Purchase Quick Add Product could set opening stock, duplicating the later purchase quantity. |
+| A-5 | Medium | Add Purchase product search always sent `include_inactive=1`. |
 
 ## Fixes
 
@@ -30,7 +35,15 @@ On edit, quantities are aggregated by product. Only **net_adjustment = new_total
 
 ### Validation
 
-Vendor, invoice number, date, tenant-owned product, quantity (positive, 3 dp), money, GST, MRP, selling price, and 0–100% discount are parsed with Decimal helpers. Medicine shops require batch and expiry on the server. Historical edit may keep the same inactive vendor; new purchases still require an active vendor. `ValueError` is flashed; unexpected errors do not dump a 500 traceback to the user.
+Vendor, invoice number, date, tenant-owned product, quantity (positive, 3 dp), money, GST, MRP, selling price, and 0–100% discount are parsed with Decimal helpers. Medicine shops require batch and expiry on the server. Historical edit may keep the same inactive vendor; new purchases still require an active vendor. New purchases accept **active products only**. Edit may keep an existing inactive product if it was already on the document, but cannot introduce a different inactive product. Service product types cannot be received on a purchase (raw material and finished goods remain allowed). `ValueError` is flashed; unexpected errors do not dump a 500 traceback to the user.
+
+### Add Purchase eligibility and quick-add
+
+- Product status and type are enforced in `models/purchase_model.py` (`_assert_purchase_product`). `update_purchase` loads existing line product IDs **before** prepare so historical inactive SKUs can be retained unchanged.
+- Add Purchase lookup searches active products only. Edit lookup may include inactive products so historical lines remain searchable.
+- `/api/vendors/add` always stores `active`. The purchase modal has no inactive option. The client selects a vendor only when the returned status is active, and writes both `vendor_id` and the visible search label together.
+- `/api/products/quick-add` (purchase modal) forces `status=active` and `stock_qty=0`, and rejects `service`. Opening stock stays a first-class field on the normal Product Add page.
+- Failed purchase/quick-add requests roll back; no partial purchase or stock rows are left. Invalid vendor/product quick-add payloads do not insert catalog rows.
 
 ### Purchase number and vendor invoice
 
@@ -53,27 +66,30 @@ Failed Add/Edit re-render submitted header fields and every posted line, includi
 - `templates/purchases/edit.html`
 - `templates/purchases/_line.html`
 - `templates/purchases/list.html`
-- `tests/test_purchases.py` (new)
+- `templates/purchases/_quick_modals.html`
+- `static/js/purchase-lookup.js`
+- `controllers/vendor_controller.py`
+- `controllers/product_controller.py`
+- `models/vendor_model.py`
+- `tests/test_purchases.py`
+- `tests/test_purchase_quick_add.py`
+- `tests/test_vendors.py`
 - `docs/purchases/Purchase_Enhancement_Report.md`
 
-Quick-add vendor/product, CSRF, permissions, and tenant session context were not redesigned.
+CSRF, permissions, tenant session context, GST calculations, net stock on edit, and POS/service sale workflows were not redesigned.
 
 ## Tests executed
 
 ```text
 DB_HOST=127.0.0.1 DB_PORT=61064 DB_USER=db DB_PASSWORD=db DB_NAME=db
-./venv/bin/python -m pytest tests/test_purchases.py -q --tb=short
+./venv/bin/python -m pytest tests/test_purchases.py tests/test_purchase_quick_add.py tests/test_totals.py tests/test_product_masters.py tests/test_products_catalogue.py tests/test_product_schema_uniques.py tests/test_vendors.py -q --tb=short
 ```
 
-**Result: 10 passed in 4.09s.**
+**Result: 79 passed in 17.39s.**
 
-```text
-./venv/bin/python -m pytest tests/test_purchases.py tests/test_totals.py tests/test_purchase_quick_add.py -q --tb=line
-```
+Coverage includes GST-inclusive create/edit, net stock after partial consumption, inactive product rejected on new purchase, historical inactive product retained on edit, inactive vendor not stored/selected via purchase Quick Add, service products blocked from purchase stock, raw material and finished goods still received, quick-add product with forced zero opening stock then purchase quantity only, failed requests leaving no partial vendor/product/purchase/stock rows, cancel idempotency, tenant isolation, duplicate invoice, purchase-number allocation, medicine batch/expiry, form qty preservation, and page parsing.
 
-**Result: 18 passed in 4.35s.**
-
-Coverage includes GST-inclusive create/edit, net stock adjustment after partial consumption (same qty / +2 / −1 / rejected −3), duplicate lines for one SKU, stock and movement reconciliation, cancel idempotency, rollback on movement failure, fractional qty, NaN/Inf/negative/discount, tenant isolation, inactive vendor on historical edit, duplicate invoice, purchase-number allocation, medicine batch/expiry, form qty preservation, and page parsing.
+`tests/test_phase1_security.py` and `tests/test_tenant_isolation.py` were not used as a pass/fail gate here: several cases still fail on `from app import app` because `requests` is missing in this venv (`ModuleNotFoundError`). That is unrelated to purchase eligibility.
 
 ## Unresolved
 

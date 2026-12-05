@@ -525,9 +525,7 @@ def api_quick_add_product():
     category = (data.get("category") or "").strip()
     unit = (data.get("unit") or "").strip()
     product_type = (data.get("product_type") or "").strip()
-    status = (data.get("status") or "active").strip().lower() or "active"
-    if status not in ("active", "inactive"):
-        status = "active"
+    status = "active"
     if not name:
         return jsonify(ok=False, error="Product name is required."), 400
     if not category:
@@ -538,6 +536,12 @@ def api_quick_add_product():
         return jsonify(ok=False, error="Product type is required."), 400
     if product_model.product_name_exists(name):
         return jsonify(ok=False, error="Product name already exists."), 400
+    try:
+        resolved_type = product_model.resolve_product_type(product_type)
+    except ValueError as ex:
+        return jsonify(ok=False, error=str(ex)), 400
+    if str(resolved_type or "").strip().lower() == "service":
+        return jsonify(ok=False, error="Service products cannot be received on a purchase."), 400
 
     sku = product_model.generate_product_code()
     barcode = (data.get("barcode") or "").strip() or sku
@@ -552,13 +556,13 @@ def api_quick_add_product():
         "cost_price": data.get("cost_price") or 0,
         "selling_price": data.get("selling_price") or 0,
         "mrp": data.get("mrp"),
-        "stock_qty": data.get("stock_qty") if data.get("stock_qty") not in (None, "") else 0,
+        "stock_qty": 0,
         "reorder_level": data.get("reorder_level") if data.get("reorder_level") not in (None, "") else 5,
         "low_stock_threshold": data.get("low_stock_threshold") or 0,
         "tax_rate": data.get("tax_rate") or 0,
         "hsn_code": (data.get("hsn_code") or "").strip(),
         "unit": unit,
-        "product_type": product_type,
+        "product_type": resolved_type,
         "category": category,
         "description": (data.get("description") or "").strip(),
         "status": status,
@@ -578,6 +582,9 @@ def api_quick_add_product():
         mrp=row.get("mrp"),
         tax_rate=row.get("tax_rate") or 0,
         unit=row.get("unit") or unit,
+        status=row.get("status") or "active",
+        stock_qty=row.get("stock_qty") or 0,
+        product_type=row.get("product_type") or resolved_type,
     )
 
 _ALLOWED_RETURN_DEFAULT = "/products"

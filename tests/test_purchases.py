@@ -621,3 +621,113 @@ def test_edit_net_stock_aggregates_duplicate_product_lines(shops):
         assert _ledger(pid) == _stock(pid)
     finally:
         ctx.pop()
+
+
+def _set_product_status(product_id, status):
+    conn = _conn()
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE products SET status=%s WHERE id=%s AND tenant_id=%s",
+        (status, product_id, g.tenant_id),
+    )
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
+def _count_rows(table, tenant_id):
+    conn = _conn()
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) AS c FROM `%s` WHERE tenant_id=%%s" % table, (tenant_id,))
+    total = int(cur.fetchone()["c"])
+    cur.close()
+    conn.close()
+    return total
+
+
+def test_inactive_product_new_purchase_and_historical_edit(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _vendor("IP" + stamp)
+        pid = product_model.add_product(_payload("IP%s" % stamp, stock_qty=4, tax_rate=0))
+        extra = product_model.add_product(_payload("IX%s" % stamp, stock_qty=2, tax_rate=0))
+        _set_product_status(pid, "inactive")
+        purchases_before = _count_rows("purchases", tenant_a["id"])
+        moves_before = _count_rows("stock_movements", tenant_a["id"])
+        stock_before = _stock(pid)
+        with pytest.raises(ValueError, match="Inactive"):
+            purchase_model.create_purchase(
+                None, vid, "INV-IP-%s" % stamp, "2026-09-01",
+                [{"product_id": pid, "qty": 1, "price": 8, "tax_rate": 0}],
+            )
+        assert _count_rows("purchases", tenant_a["id"]) == purchases_before
+        assert _count_rows("stock_movements", tenant_a["id"]) == moves_before
+        assert _stock(pid) == stock_before
+
+        _set_product_status(pid, "active")
+        purchase_id = purchase_model.create_purchase(
+            None, vid, "INV-IP-%s" % stamp, "2026-09-01",
+            [{"product_id": pid, "qty": 1, "price": 8, "tax_rate": 0}],
+        )
+        _set_product_status(pid, "inactive")
+        _set_product_status(extra, "inactive")
+        purchase_model.update_purchase(
+            purchase_id, vid, "INV-IP-%s" % stamp, "2026-09-02",
+            [{"product_id": pid, "qty": 1, "price": 8, "tax_rate": 0}],
+        )
+        _, items = purchase_model.get_purchase_by_id(purchase_id)
+        assert int(items[0]["product_id"]) == pid
+        with pytest.raises(ValueError, match="Inactive"):
+            purchase_model.update_purchase(
+                purchase_id, vid, "INV-IP-%s" % stamp, "2026-09-02",
+                [{"product_id": extra, "qty": 1, "price": 8, "tax_rate": 0}],
+            )
+        _, items = purchase_model.get_purchase_by_id(purchase_id)
+        assert int(items[0]["product_id"]) == pid
+        assert float(items[0]["quantity"]) == 1
+    finally:
+        ctx.pop()
+
+
+def test_service_rejected_raw_material_and_finished_goods_ok(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        product_model.resolve_product_type("service")
+        product_model.resolve_product_type("raw_material")
+        vid = _vendor("PT" + stamp)
+        service_id = product_model.add_product(
+            _payload("SV%s" % stamp, stock_qty=0, tax_rate=0, product_type="service")
+        )
+        raw_id = product_model.add_product(
+            _payload("RM%s" % stamp, stock_qty=3, tax_rate=0, product_type="raw_material")
+        )
+        fg_id = product_model.add_product(
+            _payload("FG%s" % stamp, stock_qty=3, tax_rate=0, product_type="finished_goods")
+        )
+        purchases_before = _count_rows("purchases", tenant_a["id"])
+        moves_before = _count_rows("stock_movements", tenant_a["id"])
+        with pytest.raises(ValueError, match="Service"):
+            purchase_model.create_purchase(
+                None, vid, "INV-SV-%s" % stamp, "2026-09-03",
+                [{"product_id": service_id, "qty": 2, "price": 50, "tax_rate": 0}],
+            )
+        assert _count_rows("purchases", tenant_a["id"]) == purchases_before
+        assert _count_rows("stock_movements", tenant_a["id"]) == moves_before
+        assert _stock(service_id) == Decimal("0")
+
+        purchase_model.create_purchase(
+            None, vid, "INV-RM-%s" % stamp, "2026-09-03",
+            [{"product_id": raw_id, "qty": 2, "price": 12, "tax_rate": 0}],
+        )
+        purchase_model.create_purchase(
+            None, vid, "INV-FG-%s" % stamp, "2026-09-03",
+            [{"product_id": fg_id, "qty": 2, "price": 12, "tax_rate": 0}],
+        )
+        assert _stock(raw_id) == Decimal("5")
+        assert _stock(fg_id) == Decimal("5")
+    finally:
+        ctx.pop()

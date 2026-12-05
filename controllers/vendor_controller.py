@@ -197,6 +197,8 @@ def api_add_vendor():
     except ValueError as ex:
         return jsonify(ok=False, error=str(ex)), 400
 
+    cleaned["status"] = "active"
+
     dup = _duplicate_message(cleaned["email"], cleaned["phone"], cleaned["gst_number"])
     if dup:
         return jsonify(ok=False, error=dup), 400
@@ -224,6 +226,7 @@ def api_add_vendor():
         name=row.get("name") or cleaned["name"],
         phone=row.get("phone") or cleaned["phone"],
         vendor_code=row.get("vendor_code"),
+        status=row.get("status") or "active",
     )
 
 

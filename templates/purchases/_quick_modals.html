@@ -39,10 +39,8 @@
           </div>
           <div class="col-md-4">
             <label class="form-label" for="quick_vendor_status">Status</label>
-            <select id="quick_vendor_status" class="form-select form-select-sm">
-              <option value="active" selected>Active</option>
-              <option value="inactive">Inactive</option>
-            </select>
+            <input type="hidden" id="quick_vendor_status" value="active">
+            <input type="text" class="form-control form-control-sm" value="Active" readonly tabindex="-1">
           </div>
           <div class="col-12">
             <label class="form-label" for="quick_vendor_address">Address</label>
@@ -114,10 +112,8 @@
           </div>
           <div class="col-md-6">
             <label class="form-label" for="quick_product_status">Status</label>
-            <select id="quick_product_status" class="form-select form-select-sm">
-              <option value="active" selected>Active</option>
-              <option value="inactive">Inactive</option>
-            </select>
+            <input type="hidden" id="quick_product_status" value="active">
+            <input type="text" class="form-control form-control-sm" value="Active" readonly tabindex="-1">
           </div>
           <div class="col-md-6">
             <label class="form-label" for="quick_product_barcode">Barcode</label>
@@ -129,7 +125,8 @@
           </div>
           <div class="col-md-4">
             <label class="form-label" for="quick_product_stock">Opening stock</label>
-            <input type="number" min="0" id="quick_product_stock" class="form-control form-control-sm" value="0">
+            <input type="number" min="0" id="quick_product_stock" class="form-control form-control-sm" value="0" readonly>
+            <div class="form-text">Leave at 0. The purchase quantity adds the received stock.</div>
           </div>
           <div class="col-md-4">
             <label class="form-label" for="quick_product_reorder">Reorder level</label>

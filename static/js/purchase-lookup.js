@@ -9,6 +9,11 @@
             .replace(/"/g, "&quot;");
     }
 
+    function isPurchaseAdd() {
+        const form = document.getElementById("purchaseForm");
+        return !form || form.getAttribute("data-purchase-mode") !== "edit";
+    }
+
     function vendorLabel(name, phone) {
         if (phone) {
             return name + " (" + phone + ")";
@@ -140,11 +145,19 @@
             });
         }
 
-        function selectVendor(id, name, phone) {
+        function selectVendor(id, name, phone, status) {
+            if (String(status || "active").toLowerCase() !== "active") {
+                hidden.value = "";
+                selectedLock = false;
+                search.value = "";
+                hideResults();
+                return false;
+            }
             hidden.value = String(id);
             selectedLock = true;
             search.value = vendorLabel(name, phone);
             hideResults();
+            return true;
         }
 
         window.selectPurchaseVendor = selectVendor;
@@ -189,7 +202,7 @@
                     "<small>" + escapeHtml((row.phone || "") + (row.vendor_code ? " · " + row.vendor_code : "")) + "</small>";
                 btn.addEventListener("mousedown", function (e) {
                     e.preventDefault();
-                    selectVendor(row.id, row.name, row.phone);
+                    selectVendor(row.id, row.name, row.phone, row.status);
                 });
                 results.appendChild(btn);
             });
@@ -278,7 +291,7 @@
                 if (chosen.type === "add") {
                     openAddModal(search.value.trim());
                 } else {
-                    selectVendor(chosen.id, chosen.name, chosen.phone);
+                    selectVendor(chosen.id, chosen.name, chosen.phone, chosen.status);
                 }
             } else if (e.key === "Escape") {
                 hideResults();
@@ -330,7 +343,7 @@
                         city: ((document.getElementById("city") || {}).value || "").trim(),
                         state: ((document.getElementById("state") || {}).value || "").trim(),
                         pincode: ((document.getElementById("pincode") || {}).value || "").trim(),
-                        status: ((document.getElementById("quick_vendor_status") || {}).value || "active"),
+                        status: "active",
                         csrf_token: csrf
                     })
                 })
@@ -344,7 +357,10 @@
                         if (modalEl && window.bootstrap) {
                             window.bootstrap.Modal.getOrCreateInstance(modalEl).hide();
                         }
-                        selectVendor(payload.body.id, payload.body.name, payload.body.phone);
+                        if (!selectVendor(payload.body.id, payload.body.name, payload.body.phone, payload.body.status)) {
+                            showAlert(alertEl, "danger", "Inactive vendors cannot be selected on a purchase.");
+                            return;
+                        }
                         if (window.Swal) {
                             Swal.fire({ icon: "success", title: "Vendor added", timer: 1400, showConfirmButton: false });
                         }
@@ -408,6 +424,14 @@
             if (nameInput) {
                 nameInput.value = (prefill || "").trim();
             }
+            const stockInput = document.getElementById("quick_product_stock");
+            if (stockInput) {
+                stockInput.value = "0";
+            }
+            const statusInput = document.getElementById("quick_product_status");
+            if (statusInput) {
+                statusInput.value = "active";
+            }
             const modalEl = document.getElementById("quickProductModal");
             if (modalEl && window.bootstrap) {
                 window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
@@ -454,7 +478,11 @@
             const panel = placeSuggestPanel(search);
             panel._owner = search;
             panel.innerHTML = "<div class='customer-suggest-item text-muted'>Searching…</div>";
-            fetch("/product-search?q=" + encodeURIComponent(query) + "&include_inactive=1", {
+            var url = "/product-search?q=" + encodeURIComponent(query);
+            if (!isPurchaseAdd()) {
+                url += "&include_inactive=1";
+            }
+            fetch(url, {
                 headers: { Accept: "application/json" }
             })
                 .then(function (res) {
@@ -596,10 +624,10 @@
                     category: category,
                     product_type: ((document.getElementById("product_type") || {}).value || "finished_goods"),
                     unit: unit,
-                    status: ((document.getElementById("quick_product_status") || {}).value || "active"),
+                    status: "active",
                     barcode: ((document.getElementById("quick_product_barcode") || {}).value || "").trim(),
                     hsn_code: ((document.getElementById("quick_product_hsn") || {}).value || "").trim(),
-                    stock_qty: ((document.getElementById("quick_product_stock") || {}).value || 0),
+                    stock_qty: 0,
                     reorder_level: ((document.getElementById("quick_product_reorder") || {}).value || 5),
                     description: ((document.getElementById("quick_product_description") || {}).value || "").trim(),
                     csrf_token: csrf

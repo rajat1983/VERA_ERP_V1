@@ -527,7 +527,8 @@ def search_vendors(q, active_only=True, limit=SEARCH_LIMIT):
             vendor_code,
             name,
             phone,
-            email
+            email,
+            status
         FROM vendors
         WHERE tenant_id=%s AND (
             LOWER(name) LIKE %s

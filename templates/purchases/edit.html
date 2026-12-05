@@ -10,7 +10,7 @@
   </div>
 </div>
 
-<form method="POST" id="purchaseForm" onsubmit="confirmPurchaseSubmit(event)">
+<form method="POST" id="purchaseForm" data-purchase-mode="edit" onsubmit="confirmPurchaseSubmit(event)">
   <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
 
   <div class="page-card page-card-open mb-3">
@@ -109,6 +109,6 @@
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/location.js') }}"></script>
 <script src="{{ url_for('static', filename='js/product-lookup.js') }}?v=4"></script>
-<script src="{{ url_for('static', filename='js/purchase-lookup.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/purchase-lookup.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/purchase.js') }}?v=6"></script>
 {% endblock %}

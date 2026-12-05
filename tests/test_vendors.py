@@ -440,11 +440,29 @@ def test_quick_add_validation_and_api_search_active_only(shops, monkeypatch):
         resp = vc.api_add_vendor()
         body = resp.get_json()
         assert resp.status_code == 200
-        inactive_id = body["id"]
+        assert body["status"] == "active"
+        quick_id = body["id"]
+        assert vendor_model.get_vendor_by_id(quick_id)["status"] == "active"
     finally:
         ctx.pop()
 
     ctx = _ctx(tenant_a["id"], "/api/vendors/search?q=" + quote("QA Good %s" % stamp))
+    try:
+        payload = vc.api_search_vendors().get_json()
+        assert any(row["id"] == quick_id for row in payload)
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"])
+    try:
+        inactive_id = _add(
+            "Hidden Supplier %s" % stamp,
+            ("32" + stamp + "0000")[:10],
+            status="inactive",
+        )
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_a["id"], "/api/vendors/search?q=" + quote("Hidden Supplier %s" % stamp))
     try:
         payload = vc.api_search_vendors().get_json()
         assert all(row["id"] != inactive_id for row in payload)

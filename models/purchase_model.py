@@ -12,6 +12,8 @@ from utils.shop_type import requires_batch_expiry
 from utils.tenant import tid
 from utils.totals import calculate_document_totals
 
+PURCHASE_STOCK_INELIGIBLE_TYPES = frozenset(("service",))
+
 
 def _parse_vendor_id(value):
     text = "" if value is None else str(value).strip()
@@ -116,9 +118,21 @@ def _assert_invoice_unique(cur, vendor_id, vendor_invoice_no, exclude_purchase_i
         raise ValueError("This Vendor Invoice Number already exists.")
 
 
-def _prepare_purchase_item(cur, item):
+def _assert_purchase_product(prod, allowed_inactive_ids=None):
+    allowed_inactive_ids = allowed_inactive_ids or set()
+    product_id = int(prod["id"])
+    status = str(prod.get("status") or "active").strip().lower()
+    if status != "active" and product_id not in allowed_inactive_ids:
+        raise ValueError("Inactive products cannot be added to a purchase.")
+    ptype = str(prod.get("product_type") or "finished_goods").strip().lower()
+    if ptype in PURCHASE_STOCK_INELIGIBLE_TYPES:
+        raise ValueError("Service products cannot be received on a purchase.")
+
+
+def _prepare_purchase_item(cur, item, allowed_inactive_ids=None):
     product_id = _parse_product_id(item.get("product_id"))
     prod = require_product(cur, product_id)
+    _assert_purchase_product(prod, allowed_inactive_ids)
     qty = parse_qty(item.get("qty"), "Quantity", required=True)
     if qty <= 0:
         raise ValueError("Each line needs a quantity greater than zero.")
@@ -259,12 +273,12 @@ def _apply_net_stock_adjustments(cur, old_items, new_items):
             raise ValueError("Cannot update stock for this product.")
 
 
-def _prepare_lines_and_totals(cur, items, discount):
+def _prepare_lines_and_totals(cur, items, discount, allowed_inactive_ids=None):
     if not items:
         raise ValueError("Please add at least one product.")
     prepared = []
     for raw in items:
-        prepared.append(_prepare_purchase_item(cur, dict(raw)))
+        prepared.append(_prepare_purchase_item(cur, dict(raw), allowed_inactive_ids))
     totals = calculate_document_totals(prepared, discount, inclusive_line_total=True)
     return prepared, totals
 
@@ -556,9 +570,6 @@ def update_purchase(
             raise ValueError("Cancelled purchase cannot be edited.")
 
         assert_purchase_vendor(cur, vendor_id, existing.get("vendor_id"))
-        prepared, totals = _prepare_lines_and_totals(cur, items, discount)
-        _assert_invoice_unique(cur, vendor_id, vendor_invoice_no, exclude_purchase_id=purchase_id)
-
         cur.execute(
             """
             SELECT product_id, quantity
@@ -568,6 +579,11 @@ def update_purchase(
             (purchase_id, tid()),
         )
         old_items = cur.fetchall()
+        allowed_inactive_ids = {int(row["product_id"]) for row in old_items}
+        prepared, totals = _prepare_lines_and_totals(
+            cur, items, discount, allowed_inactive_ids=allowed_inactive_ids
+        )
+        _assert_invoice_unique(cur, vendor_id, vendor_invoice_no, exclude_purchase_id=purchase_id)
         _apply_net_stock_adjustments(cur, old_items, prepared)
         for item in old_items:
             record_movement(

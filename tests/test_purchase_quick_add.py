@@ -1,4 +1,5 @@
 import time
+from decimal import Decimal
 
 import pytest
 from flask import Flask, g, session
@@ -172,3 +173,156 @@ def test_vendor_quick_add_duplicate_phone(shops):
         assert any(row["id"] == body["id"] for row in rows)
     finally:
         ctx.pop()
+
+
+def _count_rows(table, tenant_id):
+    conn = _conn()
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) AS c FROM `%s` WHERE tenant_id=%%s" % table, (tenant_id,))
+    total = int(cur.fetchone()["c"])
+    cur.close()
+    conn.close()
+    return total
+
+
+def test_quick_add_vendor_forces_active_and_rejects_invalid(shops):
+    from controllers import vendor_controller
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone = ("96" + stamp + "0000")[:10]
+    ctx = _app.test_request_context(
+        "/api/vendors/add",
+        method="POST",
+        json={
+            "name": "Inactive Attempt %s" % stamp,
+            "phone": phone,
+            "status": "inactive",
+        },
+    )
+    ctx.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_a["id"]
+    try:
+        created = vendor_controller.api_add_vendor()
+        body = created.get_json()
+        assert created.status_code == 200
+        assert body["ok"] is True
+        assert body["status"] == "active"
+        vendor = vendor_model.get_vendor_by_id(body["id"])
+        assert vendor["status"] == "active"
+        matches = vendor_model.search_vendors(phone, active_only=True)
+        assert any(row["id"] == body["id"] for row in matches)
+        vendor_count = _count_rows("vendors", tenant_a["id"])
+    finally:
+        ctx.pop()
+
+    bad = _app.test_request_context(
+        "/api/vendors/add",
+        method="POST",
+        json={"name": "No Phone %s" % stamp, "phone": "123", "status": "active"},
+    )
+    bad.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_a["id"]
+    try:
+        result = vendor_controller.api_add_vendor()
+        _body, status = result if isinstance(result, tuple) else (result, result.status_code)
+        assert status == 400
+        assert _count_rows("vendors", tenant_a["id"]) == vendor_count
+    finally:
+        bad.pop()
+
+
+def test_quick_add_product_zero_opening_then_purchase_qty(shops):
+    from controllers import product_controller
+    from models import purchase_model
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    name = "QA Open %s" % stamp
+    ctx = _app.test_request_context(
+        "/api/products/quick-add",
+        method="POST",
+        json={
+            "name": name,
+            "category": "General",
+            "unit": "pcs",
+            "product_type": "finished_goods",
+            "status": "inactive",
+            "stock_qty": 25,
+        },
+    )
+    ctx.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_a["id"]
+    try:
+        product_model.ensure_unit("pcs")
+        product_model.resolve_product_type("finished_goods")
+        product_model.ensure_category("General")
+        created = product_controller.api_quick_add_product()
+        body = created.get_json()
+        assert created.status_code == 200
+        assert body["status"] == "active"
+        assert float(body["stock_qty"] or 0) == 0
+        pid = body["id"]
+        product = product_model.get_product(pid)
+        assert product["status"] == "active"
+        assert Decimal(str(product["stock_qty"])) == Decimal("0")
+        vid = vendor_model.add_vendor(
+            "VQ%s" % stamp, "Quick Vendor", "", ("95" + stamp + "0000")[:10],
+            "", "", "", "", "", "active",
+        )
+        purchase_id = purchase_model.create_purchase(
+            None, vid, "INV-QA-%s" % stamp, "2026-09-04",
+            [{"product_id": pid, "qty": 7, "price": 10, "tax_rate": 0}],
+        )
+        product = product_model.get_product(pid)
+        assert Decimal(str(product["stock_qty"])) == Decimal("7")
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT movement_type, quantity
+            FROM stock_movements
+            WHERE tenant_id=%s AND product_id=%s
+            ORDER BY id
+            """,
+            (tenant_a["id"], pid),
+        )
+        moves = cur.fetchall()
+        cur.close()
+        conn.close()
+        assert [(row["movement_type"], float(row["quantity"])) for row in moves] == [("purchase", 7.0)]
+        assert purchase_id
+    finally:
+        ctx.pop()
+
+    service_ctx = _app.test_request_context(
+        "/api/products/quick-add",
+        method="POST",
+        json={
+            "name": "QA Service %s" % stamp,
+            "category": "General",
+            "unit": "pcs",
+            "product_type": "service",
+        },
+    )
+    service_ctx.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
+    g.tenant_id = tenant_a["id"]
+    try:
+        product_model.resolve_product_type("service")
+        before_products = _count_rows("products", tenant_a["id"])
+        before_moves = _count_rows("stock_movements", tenant_a["id"])
+        result = product_controller.api_quick_add_product()
+        _body, status = result if isinstance(result, tuple) else (result, result.status_code)
+        assert status == 400
+        assert _count_rows("products", tenant_a["id"]) == before_products
+        assert _count_rows("stock_movements", tenant_a["id"]) == before_moves
+    finally:
+        service_ctx.pop()
