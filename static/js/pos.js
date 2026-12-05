@@ -56,6 +56,11 @@
         return "quick:" + item.name + ":" + item.price;
     }
 
+    function finiteNumber(value) {
+        const n = Number(value);
+        return Number.isFinite(n) ? n : NaN;
+    }
+
     function totals() {
         let subtotal = 0;
         let gst = 0;
@@ -64,8 +69,8 @@
             subtotal += amount;
             gst += amount * (line.tax_rate || 0) / 100;
         });
-        let discount = Number(els.discount.value || 0);
-        if (discount < 0) discount = 0;
+        let discount = finiteNumber(els.discount.value || 0);
+        if (!Number.isFinite(discount) || discount < 0) discount = 0;
         if (discount > subtotal) discount = subtotal;
         return {
             subtotal: subtotal,
@@ -219,9 +224,14 @@
             q: els.search.value.trim()
         });
         fetch("/pos/catalog?" + params.toString())
-            .then(function (res) { return res.json(); })
+            .then(function (res) {
+                if (!res.ok) {
+                    throw new Error("catalog");
+                }
+                return res.json();
+            })
             .then(function (rows) {
-                if (!rows.length) {
+                if (!Array.isArray(rows) || !rows.length) {
                     els.grid.innerHTML = '<div class="pos-empty">No items found.</div>';
                     return;
                 }
@@ -355,23 +365,26 @@
 
     els.dayBtn.addEventListener("click", function () {
         if (dayOpen()) return;
-        fetch("/pos/session/start", { method: "POST", headers: headers(), body: "{}" })
-            .then(function (res) { return res.json(); })
-            .then(function (body) {
-                if (!body.ok) {
-                    Swal.fire({ icon: "error", title: body.error || "Could not start the day" });
+        fetch("/pos/session/start", { method: "POST", headers: headers(), body: JSON.stringify({ csrf_token: csrf }) })
+            .then(function (res) { return res.json().then(function (body) { return { ok: res.ok, body: body }; }); })
+            .then(function (result) {
+                if (!result.body || !result.body.ok) {
+                    Swal.fire({ icon: "error", title: (result.body && result.body.error) || "Could not start the day" });
                     return;
                 }
-                daySession = body.session;
+                daySession = result.body.session;
                 renderDay();
+            })
+            .catch(function () {
+                Swal.fire({ icon: "error", title: "Could not start the day" });
             });
     });
 
     document.getElementById("quickAdd").addEventListener("click", function () {
         const name = document.getElementById("quickName").value.trim();
-        const price = Number(document.getElementById("quickPrice").value || 0);
-        const qty = Number(document.getElementById("quickQty").value || 0);
-        if (!name || price < 0 || qty <= 0) {
+        const price = finiteNumber(document.getElementById("quickPrice").value);
+        const qty = finiteNumber(document.getElementById("quickQty").value);
+        if (!name || !Number.isFinite(price) || price < 0 || !Number.isFinite(qty) || qty <= 0) {
             Swal.fire({ icon: "warning", title: "Enter item name, price and quantity." });
             return;
         }
@@ -461,7 +474,11 @@
         search.addEventListener("blur", function () { setTimeout(hide, 150); });
     })();
 
+    let checkoutBusy = false;
     els.complete.addEventListener("click", function () {
+        if (checkoutBusy) {
+            return;
+        }
         if (!dayOpen()) {
             Swal.fire({ icon: "warning", title: "Start the business day first." });
             return;
@@ -471,6 +488,14 @@
             return;
         }
         const t = totals();
+        if (payMode === "split") {
+            const cash = finiteNumber(els.splitCash.value);
+            const upi = finiteNumber(els.splitUpi.value);
+            if (!Number.isFinite(cash) || !Number.isFinite(upi) || cash < 0 || upi < 0) {
+                Swal.fire({ icon: "warning", title: "Enter valid split payment amounts." });
+                return;
+            }
+        }
         let payments = [];
         if (payMode === "split") {
             payments = [
@@ -495,13 +520,15 @@
             payments: payments,
             csrf_token: csrf
         };
+        checkoutBusy = true;
         els.complete.disabled = true;
         fetch("/pos/complete", { method: "POST", headers: headers(), body: JSON.stringify(payload) })
             .then(function (res) { return res.json().then(function (body) { return { ok: res.ok, body: body }; }); })
             .then(function (result) {
-                els.complete.disabled = false;
-                if (!result.body.ok) {
-                    Swal.fire({ icon: "error", title: result.body.error || "Could not complete sale" });
+                if (!result.body || !result.body.ok) {
+                    checkoutBusy = false;
+                    els.complete.disabled = false;
+                    Swal.fire({ icon: "error", title: (result.body && result.body.error) || "Could not complete sale" });
                     return;
                 }
                 Swal.fire({
@@ -511,10 +538,12 @@
                 });
                 cart = [];
                 els.discount.value = "0";
+                checkoutBusy = false;
                 renderCart();
                 loadCatalog();
             })
             .catch(function () {
+                checkoutBusy = false;
                 els.complete.disabled = false;
                 Swal.fire({ icon: "error", title: "Could not complete sale" });
             });

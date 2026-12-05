@@ -1,0 +1,493 @@
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from flask import Flask, g, session
+from werkzeug.exceptions import Forbidden
+
+from db import get_db_connection
+from models import pos_model, product_model, service_model, tenant_model
+from utils.tenant import tid
+from utils.schema import ensure_schema
+from utils.test_db import assert_test_database
+
+
+CODES = ("POSA", "POSB")
+_app = Flask(__name__)
+_app.secret_key = "test-pos"
+
+
+def _conn():
+    return get_db_connection()
+
+
+def _cleanup():
+    assert_test_database()
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT id FROM tenants WHERE shop_code IN (%s, %s)", CODES)
+        ids = [row["id"] for row in cur.fetchall()]
+        if ids:
+            fmt = ",".join(["%s"] * len(ids))
+            for table in (
+                "pos_payments",
+                "pos_sale_items",
+                "pos_sales",
+                "pos_sessions",
+                "stock_movements",
+                "products",
+                "product_categories",
+                "product_units",
+                "product_types",
+                "services",
+                "customers",
+                "service_categories",
+                "company",
+            ):
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS c FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME=%s
+                    """,
+                    (table,),
+                )
+                if not cur.fetchone()["c"]:
+                    continue
+                cur.execute(f"DELETE FROM `{table}` WHERE tenant_id IN ({fmt})", ids)
+            cur.execute("DELETE FROM tenants WHERE shop_code IN (%s, %s)", CODES)
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+
+
+@pytest.fixture
+def shops():
+    ensure_schema()
+    _cleanup()
+    a = tenant_model.create_tenant("POS A", shop_code=CODES[0])
+    b = tenant_model.create_tenant("POS B", shop_code=CODES[1])
+    for tenant in (a, b):
+        ctx = _ctx(tenant["id"])
+        try:
+            product_model.ensure_category("Grocery")
+            product_model.ensure_unit("pcs")
+            product_model.resolve_product_type("finished_goods")
+            product_model.resolve_product_type("raw_material")
+        finally:
+            ctx.pop()
+    yield a, b
+    _cleanup()
+
+
+def _ctx(tenant_id):
+    ctx = _app.test_request_context("/")
+    ctx.push()
+    session["tenant_id"] = tenant_id
+    session["role"] = "admin"
+    session["user_id"] = 900 + int(tenant_id)
+    g.tenant_id = tenant_id
+    return ctx
+
+
+def _uid(tenant):
+    return 900 + int(tenant["id"])
+
+
+def _payload(sku, **overrides):
+    data = {
+        "vendor_id": None,
+        "name": "POS %s" % sku,
+        "short_name": None,
+        "brand": None,
+        "sku": sku,
+        "barcode": sku + "-BC",
+        "image": None,
+        "cost_price": 8,
+        "selling_price": 20,
+        "mrp": 22,
+        "stock_qty": 10,
+        "reorder_level": 0,
+        "low_stock_threshold": 0,
+        "tax_rate": 5,
+        "hsn_code": None,
+        "unit": "pcs",
+        "product_type": "finished_goods",
+        "category": "Grocery",
+        "description": None,
+        "status": "active",
+    }
+    data.update(overrides)
+    return data
+
+
+def _add_customer(code, name):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT INTO customers (tenant_id, customer_code, name, status) VALUES (%s, %s, %s, %s)",
+            (tid(), code, name, "active"),
+        )
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _start(tenant):
+    return pos_model.start_session(_uid(tenant))
+
+
+def _sale(tenant, items, **kwargs):
+    return pos_model.complete_sale(
+        kwargs.get("user_id", _uid(tenant)),
+        kwargs.get("customer_id"),
+        items,
+        kwargs.get("discount_amount", 0),
+        kwargs.get("payment_mode", "cash"),
+        kwargs.get("payments") or [],
+    )
+
+
+def test_product_checkout_uses_database_price_and_ignores_client(shops):
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("P%s" % stamp, selling_price=20, tax_rate=5, stock_qty=10, cost_price=8))
+        _start(tenant_a)
+        result = _sale(
+            tenant_a,
+            [{"item_type": "product", "product_id": pid, "qty": 2, "price": 1, "tax_rate": 99, "name": "Hacked"}],
+        )
+        assert result["bill_no"].startswith("POS")
+        assert float(result["subtotal"]) == 40.0
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT name, price, tax_rate, unit_cost, unit_cost_origin FROM pos_sale_items WHERE pos_sale_id=%s",
+            (result["id"],),
+        )
+        line = cur.fetchone()
+        cur.execute("SELECT stock_qty FROM products WHERE id=%s", (pid,))
+        stock = cur.fetchone()["stock_qty"]
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM stock_movements WHERE tenant_id=%s AND reference_id=%s AND reference_type='pos'",
+            (tenant_a["id"], result["id"]),
+        )
+        moves = cur.fetchone()["c"]
+        cur.close()
+        conn.close()
+        assert line["name"] == "POS P%s" % stamp
+        assert float(line["price"]) == 20
+        assert float(line["tax_rate"]) == 5
+        assert float(line["unit_cost"]) == 8
+        assert line["unit_cost_origin"] == "captured"
+        assert float(stock) == 8
+        assert moves == 1
+    finally:
+        ctx.pop()
+
+
+def test_inactive_raw_and_cross_tenant_products_rejected(shops):
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        inactive = product_model.add_product(_payload("I%s" % stamp, status="inactive"))
+        raw = product_model.add_product(_payload("R%s" % stamp, product_type="raw_material"))
+        _start(tenant_a)
+        with pytest.raises(ValueError, match="Inactive"):
+            _sale(tenant_a, [{"item_type": "product", "product_id": inactive, "qty": 1, "price": 20}])
+        with pytest.raises(ValueError, match="cannot be sold"):
+            _sale(tenant_a, [{"item_type": "product", "product_id": raw, "qty": 1, "price": 20}])
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_b["id"])
+    try:
+        foreign = product_model.add_product(_payload("B%s" % stamp))
+        _start(tenant_b)
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_a["id"])
+    try:
+        with pytest.raises(ValueError, match="no longer available"):
+            _sale(tenant_a, [{"item_type": "product", "product_id": foreign, "qty": 1, "price": 20}])
+    finally:
+        ctx.pop()
+
+
+def test_service_checkout_and_rejections(shops):
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        cat = "POSDocs%s" % stamp
+        sid = service_model.add_service("Print %s" % stamp, cat, "page", 12.5, 1)
+        inactive = service_model.add_service("Old %s" % stamp, cat, "page", 9, 0)
+        _start(tenant_a)
+        result = _sale(
+            tenant_a,
+            [{"item_type": "service", "product_id": sid, "qty": 2, "price": 1, "name": "Hacked"}],
+        )
+        assert float(result["subtotal"]) == 25.0
+        with pytest.raises(ValueError, match="Inactive"):
+            _sale(tenant_a, [{"item_type": "service", "product_id": inactive, "qty": 1, "price": 9}])
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_b["id"])
+    try:
+        other = service_model.add_service("Other %s" % stamp, "POSBDocs%s" % stamp, "page", 4, 1)
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_a["id"])
+    try:
+        with pytest.raises(ValueError, match="no longer available"):
+            _sale(tenant_a, [{"item_type": "service", "product_id": other, "qty": 1, "price": 4}])
+    finally:
+        ctx.pop()
+
+
+def test_quick_sale_validation_and_nonfinite(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        _start(tenant_a)
+        ok = _sale(
+            tenant_a,
+            [{"item_type": "quick", "name": "Bag", "qty": 1, "price": "15.50"}],
+        )
+        assert float(ok["subtotal"]) == 15.5
+        with pytest.raises(ValueError):
+            _sale(tenant_a, [{"item_type": "quick", "name": "", "qty": 1, "price": 5}])
+        with pytest.raises(ValueError):
+            _sale(tenant_a, [{"item_type": "quick", "product_id": 1, "name": "Bag", "qty": 1, "price": 5}])
+        with pytest.raises(ValueError):
+            _sale(tenant_a, [{"item_type": "product", "product_id": 1, "qty": "nan", "price": 5}])
+        with pytest.raises(ValueError):
+            _sale(tenant_a, [{"item_type": "quick", "name": "Bag", "qty": -1, "price": 5}])
+        with pytest.raises(ValueError):
+            _sale(tenant_a, [{"item_type": "quick", "name": "Bag", "qty": 1, "price": "inf"}])
+        with pytest.raises(ValueError):
+            _sale(tenant_a, [{"item_type": "widget", "name": "X", "qty": 1, "price": 1}])
+    finally:
+        ctx.pop()
+
+
+def test_customer_payments_stock_and_rollback(shops):
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("S%s" % stamp, stock_qty=4, selling_price=10, tax_rate=0))
+        pid2 = product_model.add_product(_payload("T%s" % stamp, stock_qty=2, selling_price=10, tax_rate=0))
+        cid = _add_customer("C%s" % stamp, "Buyer")
+        _start(tenant_a)
+        cash = _sale(tenant_a, [{"item_type": "product", "product_id": pid, "qty": 1, "price": 99}], payment_mode="cash")
+        assert cash["bill_no"]
+        upi = _sale(tenant_a, [{"item_type": "product", "product_id": pid, "qty": 1, "price": 99}], payment_mode="upi")
+        assert upi["bill_no"] != cash["bill_no"]
+        split = _sale(
+            tenant_a,
+            [{"item_type": "product", "product_id": pid, "qty": 1, "price": 99}],
+            payment_mode="split",
+            payments=[{"mode": "cash", "amount": 6}, {"mode": "upi", "amount": 4}],
+        )
+        assert float(split["grand_total"]) == 10
+        with pytest.raises(ValueError, match="Payment"):
+            _sale(
+                tenant_a,
+                [{"item_type": "product", "product_id": pid, "qty": 1, "price": 10}],
+                payment_mode="split",
+                payments=[{"mode": "cash", "amount": 1}, {"mode": "upi", "amount": 1}],
+            )
+        with pytest.raises(ValueError, match="Customer"):
+            _sale(tenant_a, [{"item_type": "product", "product_id": pid2, "qty": 1, "price": 10}], customer_id="abc")
+        _sale(tenant_a, [{"item_type": "product", "product_id": pid2, "qty": 1, "price": 10}], customer_id=cid)
+        with pytest.raises(ValueError, match="Insufficient"):
+            _sale(
+                tenant_a,
+                [
+                    {"item_type": "product", "product_id": pid2, "qty": 3, "price": 10},
+                    {"item_type": "product", "product_id": pid2, "qty": 3, "price": 10},
+                ],
+            )
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute("SELECT stock_qty FROM products WHERE id=%s", (pid2,))
+        left = float(cur.fetchone()["stock_qty"])
+        cur.close()
+        conn.close()
+        assert left == 1
+        with pytest.raises(ValueError, match="Insufficient"):
+            _sale(
+                tenant_a,
+                [
+                    {"item_type": "product", "product_id": pid2, "qty": 1, "price": 10},
+                    {"item_type": "product", "product_id": pid, "qty": 99, "price": 10}],
+            )
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute("SELECT stock_qty FROM products WHERE id=%s", (pid2,))
+        assert float(cur.fetchone()["stock_qty"]) == 1
+        cur.close()
+        conn.close()
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_b["id"])
+    try:
+        other_c = _add_customer("CX%s" % stamp, "Other")
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_a["id"])
+    try:
+        with pytest.raises(ValueError):
+            _sale(
+                tenant_a,
+                [{"item_type": "product", "product_id": pid2, "qty": 1, "price": 10}],
+                customer_id=other_c,
+            )
+        with pytest.raises(ValueError, match="business day"):
+            _sale(tenant_a, [{"item_type": "quick", "name": "X", "qty": 1, "price": 1}], user_id=1)
+        with pytest.raises(ValueError, match="Discount"):
+            _sale(
+                tenant_a,
+                [{"item_type": "product", "product_id": pid2, "qty": 1, "price": 10}],
+                discount_amount=999,
+            )
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) AS c FROM pos_sales WHERE tenant_id=%s", (tenant_a["id"],))
+        before_fail = cur.fetchone()["c"]
+        cur.execute("SELECT stock_qty FROM products WHERE id=%s", (pid2,))
+        stock_before = float(cur.fetchone()["stock_qty"])
+        cur.close()
+        conn.close()
+
+        real_get = pos_model.get_db_connection
+
+        class _FailPayments:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def cursor(self):
+                cur = self._conn.cursor()
+                original = cur.execute
+
+                def execute(sql, args=None):
+                    if isinstance(sql, str) and "INSERT INTO pos_payments" in sql:
+                        raise ValueError("payment write failed")
+                    if args is None:
+                        return original(sql)
+                    return original(sql, args)
+
+                cur.execute = execute
+                return cur
+
+            def commit(self):
+                return self._conn.commit()
+
+            def rollback(self):
+                return self._conn.rollback()
+
+            def close(self):
+                return self._conn.close()
+
+        pos_model.get_db_connection = lambda: _FailPayments(real_get())
+        try:
+            with pytest.raises(ValueError, match="payment write failed"):
+                _sale(tenant_a, [{"item_type": "product", "product_id": pid2, "qty": 1, "price": 10}])
+        finally:
+            pos_model.get_db_connection = real_get
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) AS c FROM pos_sales WHERE tenant_id=%s", (tenant_a["id"],))
+        after_fail = cur.fetchone()["c"]
+        cur.execute("SELECT stock_qty FROM products WHERE id=%s", (pid2,))
+        stock_after = float(cur.fetchone()["stock_qty"])
+        cur.close()
+        conn.close()
+        assert after_fail == before_fail
+        assert stock_after == stock_before
+    finally:
+        ctx.pop()
+
+
+def test_concurrent_bill_numbers_and_permissions(shops, monkeypatch):
+    from controllers import pos_controller as pc
+
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        p1 = product_model.add_product(_payload("U%s" % stamp, stock_qty=5, tax_rate=0))
+        p2 = product_model.add_product(_payload("V%s" % stamp, stock_qty=5, tax_rate=0))
+        _start(tenant_a)
+        bills = []
+        errors = []
+
+        def worker(pid):
+            c = _ctx(tenant_a["id"])
+            try:
+                row = _sale(tenant_a, [{"item_type": "product", "product_id": pid, "qty": 1, "price": 1}])
+                bills.append(row["bill_no"])
+            except Exception as exc:
+                errors.append(str(exc))
+            finally:
+                c.pop()
+
+        t1 = threading.Thread(target=worker, args=(p1,))
+        t2 = threading.Thread(target=worker, args=(p2,))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        assert not errors
+        assert len(bills) == 2
+        assert bills[0] != bills[1]
+    finally:
+        ctx.pop()
+
+    monkeypatch.setattr(pc, "can", lambda action, module="*": False)
+    ctx = _app.test_request_context("/pos/complete", method="POST", json={})
+    ctx.push()
+    session["tenant_id"] = tenant_a["id"]
+    session["role"] = "staff"
+    g.tenant_id = tenant_a["id"]
+    try:
+        with pytest.raises(Forbidden):
+            pc.complete()
+        with pytest.raises(Forbidden):
+            pc.session_start()
+    finally:
+        ctx.pop()
+
+    js = Path("static/js/pos.js").read_text(encoding="utf-8")
+    assert "X-CSRF-Token" in js
+    assert "csrf_token" in js
+    assert "checkoutBusy" in js
+
+    from utils.auth import validate_csrf
+
+    csrf_app = Flask(__name__)
+    csrf_app.secret_key = "pos-csrf"
+
+    @csrf_app.before_request
+    def _csrf():
+        validate_csrf()
+
+    @csrf_app.post("/pos/complete")
+    def _complete():
+        return "ok"
+
+    client = csrf_app.test_client()
+    with client.session_transaction() as sess:
+        sess["_csrf"] = "tok"
+    missing = client.post("/pos/complete", json={"items": []})
+    assert missing.status_code == 400
+    ok = client.post("/pos/complete", headers={"X-CSRF-Token": "tok"}, json={"items": []})
+    assert ok.status_code == 200

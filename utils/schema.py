@@ -1015,6 +1015,14 @@ def _ensure_safe_tenant_uniques(cur):
         _ensure_index(
             cur, "stock_movements", "idx_stock_movements_ref", ("tenant_id", "reference_type", "reference_id")
         )
+    if _has_table(cur, "pos_sessions") and _has_column(cur, "pos_sessions", "tenant_id"):
+        if _ensure_unique_if_clean(
+            cur,
+            "pos_sessions",
+            "uq_pos_sessions_tenant_user_day",
+            ("tenant_id", "user_id", "business_date"),
+        ):
+            _drop_index(cur, "pos_sessions", "uq_pos_session_user_day")
 
 
 def _ensure_product_lookups(cur):
