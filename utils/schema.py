@@ -421,7 +421,13 @@ def _ensure_product_categories(cur):
             )
             """
         )
-    _seed_product_categories_from_products(cur)
+    # Skip tenant backfill while a leftover global UNIQUE(name) would block
+    # a second shop from receiving the same category. Seeding runs again
+    # from ensure_product_category_uniques after that index is dropped.
+    if _has_column(cur, "product_categories", "tenant_id") and not _single_column_unique_index_names(
+        cur, "product_categories", "name"
+    ):
+        _seed_product_categories_from_products(cur)
 
 
 def _ensure_pos(cur):
@@ -684,6 +690,25 @@ def _indexes_on_column(cur, table, column):
     return cur.fetchall()
 
 
+def _single_column_unique_index_names(cur, table, column):
+    names = []
+    if not _has_table(cur, table) or not _has_column(cur, table, column):
+        return names
+    for idx in _indexes_on_column(cur, table, column):
+        if idx["NON_UNIQUE"] != 0 or idx["INDEX_NAME"] == "PRIMARY":
+            continue
+        cur.execute(
+            """
+            SELECT COUNT(DISTINCT COLUMN_NAME) AS c FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME=%s AND INDEX_NAME=%s
+            """,
+            (table, idx["INDEX_NAME"]),
+        )
+        if cur.fetchone()["c"] == 1:
+            names.append(idx["INDEX_NAME"])
+    return names
+
+
 def _ensure_unique(cur, table, index_name, columns):
     if _index_exists(cur, table, index_name):
         return
@@ -938,6 +963,32 @@ def _log_lookup_duplicates(table, index_name, columns, groups):
         )
 
 
+def _product_category_duplicate_groups(cur):
+    groups = _duplicate_group_rows(cur, "product_categories", ("tenant_id", "name"))
+    detailed = []
+    for group in groups:
+        cur.execute(
+            """
+            SELECT id FROM product_categories
+            WHERE tenant_id=%s AND name=%s
+            ORDER BY id
+            """,
+            (group["tenant_id"], group["name"]),
+        )
+        item = dict(group)
+        item["ids"] = [row["id"] for row in cur.fetchall()]
+        detailed.append(item)
+        _log.warning(
+            "product_categories duplicate tenant_id=%s name=%s count=%s ids=%s. "
+            "Rows were not deleted or merged.",
+            item.get("tenant_id"),
+            item.get("name"),
+            item.get("n"),
+            item["ids"],
+        )
+    return detailed
+
+
 def ensure_product_category_uniques(cur):
     """Create tenant-scoped category uniqueness; never drop global UNIQUE(name) first.
 
@@ -954,9 +1005,7 @@ def ensure_product_category_uniques(cur):
     if not _has_column(cur, "product_categories", "tenant_id"):
         report["status"] = "waiting_for_tenant_id"
         return report
-    report["duplicates"] = _duplicate_group_rows(
-        cur, "product_categories", ("tenant_id", "name")
-    )
+    report["duplicates"] = _product_category_duplicate_groups(cur)
     created = _ensure_unique_if_clean(
         cur,
         "product_categories",

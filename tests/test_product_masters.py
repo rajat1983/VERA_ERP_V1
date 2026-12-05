@@ -6,7 +6,13 @@ from flask import Flask, g, session
 
 from db import get_db_connection
 from models import product_model, tenant_model
-from utils.schema import ensure_product_category_uniques, ensure_schema
+from utils.schema import (
+    _drop_index,
+    _index_exists,
+    _single_column_unique_index_names,
+    ensure_product_category_uniques,
+    ensure_schema,
+)
 from utils.test_db import assert_test_database
 
 
@@ -428,3 +434,106 @@ def test_concurrent_duplicate_category_is_safe(shops):
         assert len(names) == 1
     finally:
         ctx.pop()
+
+
+def _restore_category_uniques(cur, conn, extra_ids=None):
+    if extra_ids:
+        fmt = ",".join(["%s"] * len(extra_ids))
+        cur.execute(f"DELETE FROM product_categories WHERE id IN ({fmt})", extra_ids)
+    report = ensure_product_category_uniques(cur)
+    conn.commit()
+    return report
+
+
+def test_category_migration_idempotent_backfill_and_duplicate_report(shops):
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    shared = "Migrate %s" % stamp
+    dup_name = "DupMig %s" % stamp
+    extra_ids = []
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        first = ensure_product_category_uniques(cur)
+        second = ensure_product_category_uniques(cur)
+        conn.commit()
+        assert first["status"] == "present"
+        assert second["status"] == "present"
+        assert first["index_present"] and second["index_present"]
+        assert second["duplicates"] == []
+
+        cur.execute(
+            """
+            SELECT name, COUNT(*) AS n FROM product_categories
+            GROUP BY name HAVING n > 1
+            """
+        )
+        global_dups = cur.fetchall()
+        if not global_dups:
+            _drop_index(cur, "product_categories", "uq_product_categories_tenant_name")
+            cur.execute("ALTER TABLE product_categories ADD UNIQUE KEY name (name)")
+            conn.commit()
+            assert "name" in _single_column_unique_index_names(cur, "product_categories", "name")
+            after_global = ensure_product_category_uniques(cur)
+            conn.commit()
+            assert after_global["status"] == "present"
+            assert after_global["index_present"] is True
+            assert _single_column_unique_index_names(cur, "product_categories", "name") == []
+            assert _index_exists(cur, "product_categories", "uq_product_categories_tenant_name")
+
+        cur.execute(
+            "INSERT INTO product_categories (tenant_id, name) VALUES (%s, %s)",
+            (tenant_a["id"], shared),
+        )
+        original_id = cur.lastrowid
+        conn.commit()
+        ctx = _ctx(tenant_b["id"])
+        try:
+            product_model.add_product(_payload("MG%s" % stamp, category=shared))
+        finally:
+            ctx.pop()
+        seeded = ensure_product_category_uniques(cur)
+        conn.commit()
+        assert seeded["status"] == "present"
+        cur.execute(
+            "SELECT id, tenant_id, name FROM product_categories WHERE name=%s ORDER BY tenant_id, id",
+            (shared,),
+        )
+        rows = cur.fetchall()
+        tenants = {row["tenant_id"] for row in rows}
+        assert tenant_a["id"] in tenants
+        assert tenant_b["id"] in tenants
+        assert any(row["id"] == original_id and row["tenant_id"] == tenant_a["id"] for row in rows)
+
+        _drop_index(cur, "product_categories", "uq_product_categories_tenant_name")
+        conn.commit()
+        cur.execute(
+            "INSERT INTO product_categories (tenant_id, name) VALUES (%s, %s)",
+            (tenant_a["id"], dup_name),
+        )
+        first_dup = cur.lastrowid
+        cur.execute(
+            "INSERT INTO product_categories (tenant_id, name) VALUES (%s, %s)",
+            (tenant_a["id"], dup_name),
+        )
+        second_dup = cur.lastrowid
+        extra_ids.extend([first_dup, second_dup])
+        conn.commit()
+        blocked = ensure_product_category_uniques(cur)
+        conn.commit()
+        assert blocked["status"] == "blocked_by_duplicates"
+        assert blocked["index_present"] is False
+        assert not _index_exists(cur, "product_categories", "uq_product_categories_tenant_name")
+        match = [row for row in blocked["duplicates"] if row["name"] == dup_name]
+        assert match
+        assert set(match[0]["ids"]) == {first_dup, second_dup}
+        cur.execute("SELECT id FROM product_categories WHERE id IN (%s, %s)", (first_dup, second_dup))
+        remaining = {row["id"] for row in cur.fetchall()}
+        assert remaining == {first_dup, second_dup}
+    finally:
+        try:
+            restored = _restore_category_uniques(cur, conn, extra_ids)
+            assert restored["status"] == "present"
+        finally:
+            cur.close()
+            conn.close()
