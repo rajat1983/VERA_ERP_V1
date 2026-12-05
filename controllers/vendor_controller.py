@@ -227,9 +227,23 @@ def api_add_vendor():
     )
 
 
+def _format_vendor_timestamp(value):
+    if value in (None, ""):
+        return None
+    if hasattr(value, "strftime"):
+        return value.strftime("%d-%m-%Y %I:%M %p")
+    return str(value)
+
+
 @vendor_bp.route("/vendors/view/<int:id>")
 def view_vendor(id):
     vendor = vendor_model.get_vendor_by_id(id)
     if not vendor:
         abort(404)
-    return render_template("vendor/view.html", vendor=vendor)
+    return render_template(
+        "vendor/view.html",
+        vendor=vendor,
+        created_display=_format_vendor_timestamp(vendor.get("created_at")),
+        updated_display=_format_vendor_timestamp(vendor.get("updated_at")),
+        can_edit=can("edit", "vendor"),
+    )

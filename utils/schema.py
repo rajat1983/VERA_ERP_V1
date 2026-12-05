@@ -838,6 +838,9 @@ def _ensure_tenants(cur):
         if _has_column(cur, "vendors", "phone"):
             cur.execute("UPDATE vendors SET phone=NULL WHERE phone=''")
         ensure_vendor_contact_uniques(cur)
+        # NULL default so existing rows are not backfilled with "now".
+        _add_column(cur, "vendors", "created_at", "created_at TIMESTAMP NULL DEFAULT NULL")
+        _add_column(cur, "vendors", "updated_at", "updated_at TIMESTAMP NULL DEFAULT NULL")
 
     _ensure_safe_tenant_uniques(cur)
     _ensure_product_lookups(cur)

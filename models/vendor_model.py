@@ -1,7 +1,7 @@
 from pymysql.err import IntegrityError
 
 from db import get_db_connection
-from utils.schema import vendor_contact_uniques_ready
+from utils.schema import _has_column, vendor_contact_uniques_ready
 from utils.tenant import tid
 
 SEARCH_LIMIT = 15
@@ -349,6 +349,15 @@ def add_vendor(
 
                 ))
                 vendor_id = cur.lastrowid
+                if _has_column(cur, "vendors", "created_at"):
+                    cur.execute(
+                        """
+                        UPDATE vendors
+                        SET created_at=NOW()
+                        WHERE id=%s AND tenant_id=%s AND created_at IS NULL
+                        """,
+                        (vendor_id, tenant_id),
+                    )
                 conn.commit()
                 return vendor_id
             except IntegrityError as exc:
@@ -402,39 +411,34 @@ def update_vendor(
         dup = _duplicate_on_cursor(cur, tenant_id, email, phone, gst_number, exclude_id=id)
         if dup:
             raise ValueError(dup)
-        cur.execute("""
-
-            UPDATE vendors
-
-            SET
-
-                name = %s,
-                email = %s,
-                phone = %s,
-                gst_number = %s,
-                address = %s,
-                city = %s,
-                state = %s,
-                pincode = %s,
-                status = %s
-
-            WHERE id = %s AND tenant_id = %s
-
-        """, (
-
+        set_sql = """
+            name = %s,
+            email = %s,
+            phone = %s,
+            gst_number = %s,
+            address = %s,
+            city = %s,
+            state = %s,
+            pincode = %s,
+            status = %s
+        """
+        params = [
             name,
-            _blank_to_none(email),
-            _blank_to_none(phone),
-            _blank_to_none(gst_number),
+            email,
+            phone,
+            gst_number,
             _blank_to_none(address),
             _blank_to_none(city),
             _blank_to_none(state),
             _blank_to_none(pincode),
             status,
-            id,
-            tenant_id,
-
-        ))
+        ]
+        if _has_column(cur, "vendors", "updated_at"):
+            set_sql += ", updated_at = NOW()"
+        cur.execute(
+            "UPDATE vendors SET " + set_sql + " WHERE id = %s AND tenant_id = %s",
+            tuple(params + [id, tenant_id]),
+        )
         conn.commit()
     except IntegrityError as exc:
         conn.rollback()

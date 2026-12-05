@@ -1,306 +1,115 @@
 {% extends "base.html" %}
-{% block title %}Vendor — VERA ERP{% endblock %}
+{% block title %}{{ vendor.name }} — VERA ERP{% endblock %}
 {% block page_title %}Vendors{% endblock %}
 {% block content %}
 
+<div class="text-muted small mb-2">Vendors <span class="mx-1">›</span> Details</div>
 <div class="page-header">
   <div>
     <h1>Vendor details</h1>
-    <p>{{ vendor.vendor_code }} · {{ vendor.name }}</p>
+    <p>{{ vendor.vendor_code or '-' }} · {{ vendor.name }}</p>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    {% if vendor.status|lower == "active" %}
+    <span class="badge bg-success">Active</span>
+    {% else %}
+    <span class="badge bg-danger">Inactive</span>
+    {% endif %}
   </div>
 </div>
 
 <div class="page-card">
-
-        <div class="card-body">
-
-            <div class="row">
-
-                <!-- Vendor Code -->
-
-                <div class="col-md-4 mb-3">
-
-                    <label class="fw-bold">
-
-                        Vendor Code
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.vendor_code }}
-
-                    </div>
-
-                </div>
-
-                <!-- Vendor Name -->
-
-                <div class="col-md-8 mb-3">
-
-                    <label class="fw-bold">
-
-                        Vendor Name
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.name }}
-
-                    </div>
-
-                </div>
-
-            </div>
-
-            <div class="row">
-                                <!-- Mobile Number -->
-
-                <div class="col-md-4 mb-3">
-
-                    <label class="fw-bold">
-
-                        Mobile Number
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.phone or "-" }}
-
-                    </div>
-
-                </div>
-
-                <!-- Email -->
-
-                <div class="col-md-4 mb-3">
-
-                    <label class="fw-bold">
-
-                        Email
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.email or "-" }}
-
-                    </div>
-
-                </div>
-
-                <!-- GST Number -->
-
-                <div class="col-md-4 mb-3">
-
-                    <label class="fw-bold">
-
-                        GST Number
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.gst_number or "-" }}
-
-                    </div>
-
-                </div>
-
-            </div>
-
-            <div class="row">
-                                <!-- City -->
-
-                <div class="col-md-4 mb-3">
-
-                    <label class="fw-bold">
-
-                        City
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.city or "-" }}
-
-                    </div>
-
-                </div>
-
-                <!-- State -->
-
-                <div class="col-md-4 mb-3">
-
-                    <label class="fw-bold">
-
-                        State
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.state or "-" }}
-
-                    </div>
-
-                </div>
-
-                <!-- PIN Code -->
-
-                <div class="col-md-4 mb-3">
-
-                    <label class="fw-bold">
-
-                        PIN Code
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.pincode or "-" }}
-
-                    </div>
-
-                </div>
-
-            </div>
-
-            <!-- Address -->
-
-            <div class="mb-3">
-
-                <label class="fw-bold">
-
-                    Address
-
-                </label>
-
-                <div
-                    class="form-control bg-light"
-                    style="min-height:100px;">
-
-                    {{ vendor.address or "-" }}
-
-                </div>
-
-            </div>
-
-            <div class="row">
-
-                <!-- Status -->
-
-                <div class="col-md-4 mb-3">
-
-                    <label class="fw-bold">
-
-                        Status
-
-                    </label>
-
-                    <div>
-
-                        {% if vendor.status|lower == "active" %}
-
-                            <span class="badge bg-success fs-6">
-
-                                Active
-
-                            </span>
-
-                        {% else %}
-
-                            <span class="badge bg-danger fs-6">
-
-                                Inactive
-
-                            </span>
-
-                        {% endif %}
-
-                    </div>
-
-                </div>
-
-            </div>
-
-            <hr>
-                        <!-- Audit Information -->
-
-            <div class="row">
-
-                <div class="col-md-6 mb-3">
-
-                    <label class="fw-bold">
-
-                        Created On
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.created_at.strftime('%d-%m-%Y %I:%M %p') if vendor.created_at else "-" }}
-
-                    </div>
-
-                </div>
-
-                <div class="col-md-6 mb-3">
-
-                    <label class="fw-bold">
-
-                        Last Updated
-
-                    </label>
-
-                    <div class="form-control bg-light">
-
-                        {{ vendor.updated_at.strftime('%d-%m-%Y %I:%M %p') if vendor.updated_at else "-" }}
-
-                    </div>
-
-                </div>
-
-            </div>
-
-            <hr>
-
-            <div class="d-flex justify-content-between">
-
-                <!-- Back -->
-
-                <a
-                    href="{{ url_for('vendor.list_vendors') }}"
-                    class="btn btn-secondary">
-
-                    <i class="bi bi-arrow-left-circle"></i>
-
-                    Back to List
-
-                </a>
-
-                <!-- Edit -->
-
-                {% if can('edit', 'vendor') %}
-                <a
-                    href="{{ url_for('vendor.edit_vendor', id=vendor.id) }}"
-                    class="btn btn-warning">
-
-                    <i class="bi bi-pencil-square"></i>
-
-                    Edit Vendor
-
-                </a>
-                {% endif %}
-
-            </div>
-
+  <div class="card-body">
+    <h2 class="h6 text-primary mb-3"><i class="bi bi-person-badge"></i> Identity</h2>
+    <div class="row g-3">
+      <div class="col-sm-6 col-lg-4">
+        <div class="text-muted small">Vendor code</div>
+        <div class="fw-semibold">{{ vendor.vendor_code or '-' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-8">
+        <div class="text-muted small">Vendor name</div>
+        <div class="fw-semibold">{{ vendor.name or '-' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-4">
+        <div class="text-muted small">Status</div>
+        <div>
+          {% if vendor.status|lower == "active" %}
+          <span class="badge bg-success">Active</span>
+          {% else %}
+          <span class="badge bg-danger">Inactive</span>
+          {% endif %}
         </div>
-
+      </div>
     </div>
 
+    <hr>
+
+    <h2 class="h6 text-primary mb-3"><i class="bi bi-telephone"></i> Contact</h2>
+    <div class="row g-3">
+      <div class="col-sm-6 col-lg-4">
+        <div class="text-muted small">Mobile</div>
+        <div>{{ vendor.phone or '-' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-4">
+        <div class="text-muted small">Email</div>
+        <div>{{ vendor.email or '-' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-4">
+        <div class="text-muted small">GSTIN</div>
+        <div>{{ vendor.gst_number or '-' }}</div>
+      </div>
+    </div>
+
+    <hr>
+
+    <h2 class="h6 text-primary mb-3"><i class="bi bi-geo-alt"></i> Address</h2>
+    <div class="row g-3">
+      <div class="col-12">
+        <div class="text-muted small">Address</div>
+        <div>{{ vendor.address or '-' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-4">
+        <div class="text-muted small">City</div>
+        <div>{{ vendor.city or '-' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-4">
+        <div class="text-muted small">State</div>
+        <div>{{ vendor.state or '-' }}</div>
+      </div>
+      <div class="col-sm-6 col-lg-4">
+        <div class="text-muted small">PIN code</div>
+        <div>{{ vendor.pincode or '-' }}</div>
+      </div>
+    </div>
+
+    <hr>
+
+    <h2 class="h6 text-primary mb-3"><i class="bi bi-clock-history"></i> Audit</h2>
+    <div class="row g-3">
+      <div class="col-sm-6">
+        <div class="text-muted small">Created on</div>
+        <div>{{ created_display or '-' }}</div>
+      </div>
+      <div class="col-sm-6">
+        <div class="text-muted small">Last updated</div>
+        <div>{{ updated_display or '-' }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="card-footer bg-white">
+    <div class="d-flex flex-wrap gap-2 justify-content-between">
+      <a href="{{ url_for('vendor.list_vendors') }}" class="btn btn-outline-secondary">
+        <i class="bi bi-arrow-left-circle"></i>
+        Back to List
+      </a>
+      {% if can_edit %}
+      <a href="{{ url_for('vendor.edit_vendor', id=vendor.id) }}" class="btn btn-warning">
+        <i class="bi bi-pencil-square"></i>
+        Edit Vendor
+      </a>
+      {% endif %}
+    </div>
+  </div>
 </div>
 
 {% endblock %}

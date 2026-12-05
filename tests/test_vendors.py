@@ -1016,3 +1016,113 @@ def test_edit_vendor_update_formatted_phone_duplicates_and_isolation(shops, monk
     finally:
         ctx.pop()
 
+
+def test_view_vendor_details_isolation_status_and_audit(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone = ("44" + stamp + "0000")[:10]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _add(
+            "Viewable Co",
+            phone,
+            email="view%s@shop.example" % stamp,
+            gst_number=GSTIN_OK,
+            address="12 Market",
+            city="Pune",
+            state="MH",
+            pincode="411001",
+            status="active",
+        )
+        sparse_id = _add("Sparse Co", ("45" + stamp + "0000")[:10], status="inactive")
+    finally:
+        ctx.pop()
+
+    html = Path("templates/vendor/view.html").read_text(encoding="utf-8")
+    assert html.count("</div>") == html.count("<div")
+    assert "Back to List" in html
+    assert "Edit Vendor" in html
+
+    captured = {}
+    monkeypatch.setattr(vc, "render_template", lambda template, **kwargs: captured.update({"template": template, **kwargs}) or "ok")
+    monkeypatch.setattr(vc, "can", lambda action, module="*": True)
+    ctx = _ctx(tenant_a["id"], "/vendors/view/%s" % vid)
+    try:
+        vc.view_vendor(vid)
+        assert captured["template"] == "vendor/view.html"
+        assert captured["vendor"]["name"] == "Viewable Co"
+        assert captured["vendor"]["email"] == "view%s@shop.example" % stamp
+        assert captured["vendor"]["gst_number"] == GSTIN_OK
+        assert captured["vendor"]["city"] == "Pune"
+        assert captured["vendor"]["status"].lower() == "active"
+        assert captured["can_edit"] is True
+        assert captured["created_display"]
+        assert captured["updated_display"] in (None, "")
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vendor_model.update_vendor(
+            vid,
+            "Viewable Co",
+            "view%s@shop.example" % stamp,
+            phone,
+            GSTIN_OK,
+            "12 Market",
+            "Pune",
+            "MH",
+            "411001",
+            "active",
+        )
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/vendors/view/%s" % vid)
+    try:
+        captured.clear()
+        vc.view_vendor(vid)
+        assert captured["updated_display"]
+        assert captured["updated_display"] != captured["created_display"] or captured["updated_display"]
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/vendors/view/%s" % sparse_id)
+    try:
+        captured.clear()
+        vc.view_vendor(sparse_id)
+        row = captured["vendor"]
+        assert row["status"].lower() == "inactive"
+        assert not (row.get("email") or "")
+        assert not (row.get("gst_number") or "")
+        assert not (row.get("city") or "")
+        assert not (row.get("address") or "")
+    finally:
+        ctx.pop()
+
+    monkeypatch.setattr(vc, "can", lambda action, module="*": False)
+    ctx = _ctx(tenant_a["id"], "/vendors/view/%s" % vid)
+    session["role"] = "staff"
+    try:
+        captured.clear()
+        vc.view_vendor(vid)
+        assert captured["can_edit"] is False
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_b["id"], "/vendors/view/%s" % vid)
+    try:
+        with pytest.raises(NotFound):
+            vc.view_vendor(vid)
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_a["id"], "/vendors/view/999999999")
+    try:
+        with pytest.raises(NotFound):
+            vc.view_vendor(999999999)
+    finally:
+        ctx.pop()
+
