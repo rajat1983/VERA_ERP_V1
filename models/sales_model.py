@@ -1,9 +1,70 @@
-from db import get_db_connection
+import re
 from datetime import datetime
-from utils.ownership import require_customer
+from decimal import Decimal
+
+from db import get_db_connection
+from utils.dashboard_finance import unit_cost_on_invoice_edit
+from utils.expiry import parse_date
+from utils.ownership import require_customer, require_product
+from utils.product_validate import INT_MAX, parse_money, parse_qty
 from utils.tenant import tid
 from utils.totals import calculate_document_totals
-from utils.dashboard_finance import unit_cost_on_invoice_edit
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_NON_FINITE = ("nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity")
+
+
+def _parse_positive_id(value, label):
+    text = "" if value is None else str(value).strip()
+    if not text:
+        raise ValueError("%s is required." % label)
+    if text.lower() in _NON_FINITE:
+        raise ValueError("%s is not valid." % label)
+    try:
+        number = Decimal(text.replace(",", ""))
+    except Exception as exc:
+        raise ValueError("%s is not valid." % label) from exc
+    if not number.is_finite() or number != number.to_integral_value():
+        raise ValueError("%s is not valid." % label)
+    as_int = int(number)
+    if as_int <= 0 or as_int > INT_MAX:
+        raise ValueError("%s is not valid." % label)
+    return as_int
+
+
+def _parse_sale_date(value):
+    text = "" if value is None else str(value).strip()
+    if not text:
+        raise ValueError("Sale date is required.")
+    if not _DATE_RE.match(text):
+        raise ValueError("Sale date must be a valid date (YYYY-MM-DD).")
+    parsed = parse_date(text)
+    if parsed is None:
+        raise ValueError("Sale date is not a valid calendar date.")
+    return parsed.isoformat()
+
+
+def _normalize_sale_items(items):
+    normalized = []
+    seen = set()
+    for item in items or []:
+        raw_pid = item.get("product_id")
+        if raw_pid is None or str(raw_pid).strip() == "":
+            continue
+        product_id = _parse_positive_id(raw_pid, "Product")
+        if product_id in seen:
+            raise ValueError(
+                "Same product cannot be added more than once in the same invoice."
+            )
+        seen.add(product_id)
+        qty = parse_qty(item.get("qty"), "Quantity", required=True)
+        if qty <= 0:
+            raise ValueError("Quantity must be greater than zero.")
+        price = parse_money(item.get("price"), "Price", required=True)
+        normalized.append({"product_id": product_id, "qty": qty, "price": price})
+    if not normalized:
+        raise ValueError("At least one product is required.")
+    return normalized
 
 
 def _next_invoice_number(cur):
@@ -96,72 +157,44 @@ def get_all_sales(search, limit, offset, from_date=None, to_date=None, created_b
     return data
 
 def create_sale(customer_id, sale_date, remarks, discount, items, created_by=None):
+    customer_id = _parse_positive_id(customer_id, "Customer")
+    sale_date = _parse_sale_date(sale_date)
+    lines = _normalize_sale_items(items)
 
     conn = get_db_connection()
     cur = conn.cursor()
     lock_name = None
 
     try:
+        require_customer(cur, customer_id, for_update=True, require_active=True)
 
-        # ==========================================
-        # Validate Duplicate Products
-        # ==========================================
-
-        product_ids = set()
-
-        for item in items:
-
-            product_id = str(item["product_id"])
-
-            if product_id in product_ids:
-                raise ValueError(
-                    "Same product cannot be added more than once "
-                    "in the same invoice."
-                )
-
-            product_ids.add(product_id)
-
-        require_customer(cur, customer_id)
-
-        # ==========================================
-        # 1. Validate Stock + attach tax rate
-        # ==========================================
-
-        for item in items:
-
-            if not check_stock(
+        for item in lines:
+            prod = require_product(
+                cur,
                 item["product_id"],
-                item["qty"]
-            ):
-
-                product = get_product(
-                    item["product_id"]
-                )
-
-                pname = (
-                    product["name"]
-                    if product
-                    else f"Product ID {item['product_id']}"
-                )
-
-                raise ValueError(
-                    f"Not enough stock for '{pname}'. "
-                    f"Requested Qty: {item['qty']}"
-                )
-
-            cur.execute(
-                "SELECT tax_rate, cost_price FROM products WHERE id=%s AND tenant_id=%s",
-                (item["product_id"], tid()),
+                for_update=True,
+                require_active=True,
             )
-            prod = cur.fetchone()
-            item["tax_rate"] = float(prod["tax_rate"] if prod else 0)
-            item["unit_cost"] = float(prod["cost_price"] if prod and prod["cost_price"] is not None else 0)
+            on_hand = Decimal(str(prod.get("stock_qty") or 0))
+            if on_hand < item["qty"]:
+                raise ValueError(
+                    "Not enough stock for '%s'. Requested Qty: %s"
+                    % (prod.get("name") or item["product_id"], item["qty"])
+                )
+            item["tax_rate"] = prod.get("tax_rate") or 0
+            item["unit_cost"] = (
+                prod["cost_price"] if prod.get("cost_price") is not None else 0
+            )
+            item["product_name"] = prod.get("name")
+            item["product_description"] = prod.get("description")
+            item["hsn_code"] = prod.get("hsn_code")
+            item["unit"] = prod.get("unit")
 
-        totals = calculate_document_totals(items, discount)
-
+        totals = calculate_document_totals(lines, discount)
         invoice_no, lock_name = _next_invoice_number(cur)
 
-        cur.execute("""
+        cur.execute(
+            """
             INSERT INTO sales
             (
                 tenant_id,
@@ -178,39 +211,26 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
                 created_by
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'Confirmed', 'Pending', %s)
-        """, (
-            tid(),
-            invoice_no,
-            customer_id,
-            sale_date,
-            remarks,
-            totals["discount_percent"],
-            totals["discount_amount"],
-            totals["gst_amount"],
-            totals["grand_total"],
-            created_by,
-        ))
+            """,
+            (
+                tid(),
+                invoice_no,
+                customer_id,
+                sale_date,
+                remarks,
+                totals["discount_percent"],
+                totals["discount_amount"],
+                totals["gst_amount"],
+                totals["grand_total"],
+                created_by,
+            ),
+        )
 
         sale_id = cur.lastrowid
 
-        # ==========================================
-        # 7. Insert Sale Items
-        #    + Reduce Stock
-        #    + Stock Movement
-        # ==========================================
-
-        for item in items:
-
-            line_total = (
-                item["qty"] *
-                item["price"]
-            )
-
-            # ------------------------------------------
-            # Insert Sale Item
-            # ------------------------------------------
-
-            cur.execute("""
+        for item in lines:
+            cur.execute(
+                """
                 INSERT INTO sale_items
                 (
                     tenant_id,
@@ -220,47 +240,48 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
                     price,
                     line_total,
                     unit_cost,
-                    unit_cost_origin
+                    unit_cost_origin,
+                    product_name,
+                    product_description,
+                    hsn_code,
+                    unit,
+                    tax_rate
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, 'captured')
-            """, (
-                tid(),
-                sale_id,
-                item["product_id"],
-                item["qty"],
-                item["price"],
-                line_total,
-                item.get("unit_cost"),
-            ))
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'captured', %s, %s, %s, %s, %s)
+                """,
+                (
+                    tid(),
+                    sale_id,
+                    item["product_id"],
+                    item["qty"],
+                    item["price"],
+                    item["line_total"],
+                    item.get("unit_cost"),
+                    item.get("product_name"),
+                    item.get("product_description"),
+                    item.get("hsn_code"),
+                    item.get("unit"),
+                    item.get("tax_rate"),
+                ),
+            )
 
-            # ------------------------------------------
-            # Reduce Product Stock
-            # ------------------------------------------
-
-            cur.execute("""
+            cur.execute(
+                """
                 UPDATE products
                 SET stock_qty = stock_qty - %s
                 WHERE id = %s
                   AND tenant_id = %s
                   AND stock_qty >= %s
-            """, (
-                item["qty"],
-                item["product_id"],
-                tid(),
-                item["qty"]
-            ))
-
+                """,
+                (item["qty"], item["product_id"], tid(), item["qty"]),
+            )
             if cur.rowcount == 0:
                 raise ValueError(
-                    f"Insufficient stock for "
-                    f"Product ID {item['product_id']}."
+                    "Insufficient stock for Product ID %s." % item["product_id"]
                 )
 
-            # ------------------------------------------
-            # Stock Movement
-            # ------------------------------------------
-
-            cur.execute("""
+            cur.execute(
+                """
                 INSERT INTO stock_movements
                 (
                     tenant_id,
@@ -270,37 +291,19 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
                     reference_id,
                     reference_type
                 )
-                VALUES
-                (
-                    %s,
-                    %s,
-                    'sale',
-                    %s,
-                    %s,
-                    'sale'
-                )
-            """, (
-                tid(),
-                item["product_id"],
-                -item["qty"],
-                sale_id
-            ))
-
-        # ==========================================
-        # 8. Commit
-        # ==========================================
+                VALUES (%s, %s, 'sale', %s, %s, 'sale')
+                """,
+                (tid(), item["product_id"], -item["qty"], sale_id),
+            )
 
         conn.commit()
-
         return sale_id
 
     except Exception:
-
         conn.rollback()
         raise
 
     finally:
-
         if lock_name:
             try:
                 cur.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
@@ -355,13 +358,22 @@ def get_sale_by_id(sale_id):
 
     cur.execute("""
         SELECT
-            si.*,
-            p.name AS product_name,
-            p.tax_rate,
-            p.hsn_code,
-            p.unit
+            si.id,
+            si.tenant_id,
+            si.sale_id,
+            si.product_id,
+            si.qty,
+            si.price,
+            si.line_total,
+            si.unit_cost,
+            si.unit_cost_origin,
+            COALESCE(si.product_name, p.name) AS product_name,
+            COALESCE(si.product_description, p.description) AS product_description,
+            COALESCE(si.hsn_code, p.hsn_code) AS hsn_code,
+            COALESCE(si.unit, p.unit) AS unit,
+            COALESCE(si.tax_rate, p.tax_rate) AS tax_rate
         FROM sale_items si
-        JOIN products p
+        LEFT JOIN products p
             ON si.product_id = p.id AND p.tenant_id = si.tenant_id
         WHERE si.sale_id = %s AND si.tenant_id = %s
     """, (sale_id, tid()))

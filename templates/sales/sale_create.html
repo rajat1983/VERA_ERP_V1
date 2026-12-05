@@ -13,7 +13,7 @@
   </div>
 </div>
 
-<form method="POST">
+<form method="POST" id="saleForm">
   <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
 
   <div class="page-card page-card-open mb-3">
@@ -23,14 +23,14 @@
         <div class="col-md-6">
           <label class="form-label" for="customer_search">Customer <span class="text-danger">*</span></label>
           <div class="customer-combobox position-relative">
-            <input type="hidden" name="customer_id" id="customer_id" value="">
-            <input type="text" id="customer_search" class="form-control" placeholder="Search by name or mobile" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="customer_results">
+            <input type="hidden" name="customer_id" id="customer_id" value="{{ form.customer_id }}">
+            <input type="text" id="customer_search" name="customer_search" class="form-control" placeholder="Search by name or mobile" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="customer_results" value="{{ form.customer_search }}">
             <div id="customer_results" class="customer-suggest" hidden role="listbox"></div>
           </div>
         </div>
         <div class="col-md-4">
           <label class="form-label">Sale date <span class="text-danger">*</span></label>
-          <input type="date" id="sale_date" name="sale_date" class="form-control" value="{{ today }}" required>
+          <input type="date" id="sale_date" name="sale_date" class="form-control" value="{{ form.sale_date or today }}" required>
         </div>
       </div>
     </div>
@@ -54,20 +54,21 @@
           </tr>
         </thead>
         <tbody>
+          {% for item in form.items %}
           <tr>
             <td>
               <select name="product_id[]" class="form-select">
                 <option value="">-- Select Product --</option>
                 {% for p in products %}
-                <option value="{{ p.id }}" data-stock="{{ p.stock_qty }}" data-pprice="{{ p.cost_price }}" data-sprice="{{ p.selling_price }}" data-tax="{{ p.tax_rate }}">{{ p.name }}</option>
+                <option value="{{ p.id }}" data-stock="{{ p.stock_qty }}" data-pprice="{{ p.cost_price }}" data-sprice="{{ p.selling_price }}" data-tax="{{ p.tax_rate }}" {% if p.id|string == item.product_id|string %}selected{% endif %}>{{ p.name }}</option>
                 {% endfor %}
               </select>
             </td>
             <td>
-              <input type="number" name="qty[]" class="form-control qty" min="1" value="1">
+              <input type="number" name="qty[]" class="form-control qty" min="0.001" step="0.001" value="{{ item.qty }}">
             </td>
             <td>
-              <input type="number" name="price[]" class="form-control price" step="0.01" min="0" value="0.00">
+              <input type="number" name="price[]" class="form-control price" step="0.01" min="0" value="{{ item.price }}">
             </td>
             <td>
               <input type="number" name="amount[]" class="form-control amount" readonly value="0.00">
@@ -81,6 +82,7 @@
               <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeRow(this)" title="Remove"><i class="bi bi-trash"></i></button>
             </td>
           </tr>
+          {% endfor %}
         </tbody>
       </table>
     </div>
@@ -93,11 +95,11 @@
         <div class="card-body">
           <div class="mb-3">
             <label class="form-label">Discount (%)</label>
-            <input type="number" id="discount_input" name="discount" class="form-control" value="0" min="0" max="100" step="0.01">
+            <input type="number" id="discount_input" name="discount" class="form-control" value="{{ form.discount }}" min="0" max="100" step="0.01">
           </div>
           <div class="mb-0">
             <label class="form-label">Remarks</label>
-            <textarea name="remarks" class="form-control" rows="3"></textarea>
+            <textarea name="remarks" class="form-control" rows="3">{{ form.remarks }}</textarea>
           </div>
         </div>
       </div>
@@ -149,5 +151,5 @@
 {% block extra_js %}
 <script src="https://unpkg.com/@popperjs/core@2"></script>
 <script src="https://unpkg.com/tippy.js@6"></script>
-<script src="{{ url_for('static', filename='js/sales.js') }}?v=cust3"></script>
+<script src="{{ url_for('static', filename='js/sales.js') }}?v=cust4"></script>
 {% endblock %}

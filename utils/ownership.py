@@ -1,7 +1,7 @@
 from utils.tenant import tid
 
 
-def require_product(cur, product_id, for_update=True):
+def require_product(cur, product_id, for_update=True, require_active=False):
     sql = "SELECT * FROM products WHERE id=%s AND tenant_id=%s"
     if for_update:
         sql += " FOR UPDATE"
@@ -9,6 +9,8 @@ def require_product(cur, product_id, for_update=True):
     row = cur.fetchone()
     if not row:
         raise ValueError("Product not found.")
+    if require_active and str(row.get("status") or "active").strip().lower() != "active":
+        raise ValueError("Inactive products cannot be added to a sale.")
     return row
 
 
@@ -31,14 +33,18 @@ def assert_purchase_vendor(cur, vendor_id, existing_vendor_id=None):
     return require_vendor(cur, vendor_id, require_active=not same)
 
 
-def require_customer(cur, customer_id, for_update=False):
-    sql = "SELECT id FROM customers WHERE id=%s AND tenant_id=%s"
+def require_customer(cur, customer_id, for_update=False, require_active=False):
+    sql = "SELECT * FROM customers WHERE id=%s AND tenant_id=%s"
     if for_update:
         sql += " FOR UPDATE"
     cur.execute(sql, (customer_id, tid()))
     row = cur.fetchone()
     if not row:
         raise ValueError("Customer not found.")
+    if require_active:
+        status = str(row.get("status") or "").strip().lower()
+        if status not in ("active",):
+            raise ValueError("Inactive customer cannot be selected.")
     return row
 
 

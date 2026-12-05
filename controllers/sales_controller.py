@@ -1,5 +1,6 @@
 from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, session, abort
 from datetime import date
+from decimal import Decimal
 import re
 from utils.audit import write_audit
 from utils.expiry import parse_date
@@ -167,6 +168,86 @@ def quick_customer():
     return jsonify(ok=True, id=customer_id, name=name, phone=phone)
 
 
+def _empty_sale_form(today):
+    return {
+        "customer_id": "",
+        "customer_search": "",
+        "sale_date": today,
+        "discount": "0",
+        "remarks": "",
+        "items": [{"product_id": "", "qty": "1", "price": "0.00"}],
+    }
+
+
+def _posted_sale_form(today):
+    products = request.form.getlist("product_id[]")
+    qtys = request.form.getlist("qty[]")
+    prices = request.form.getlist("price[]")
+    items = []
+    for index, product_id in enumerate(products):
+        items.append(
+            {
+                "product_id": product_id,
+                "qty": qtys[index] if index < len(qtys) else "",
+                "price": prices[index] if index < len(prices) else "",
+            }
+        )
+    if not items:
+        items = [{"product_id": "", "qty": "1", "price": "0.00"}]
+    customer_id = (request.form.get("customer_id") or "").strip()
+    customer_search = (request.form.get("customer_search") or "").strip()
+    if customer_id and not customer_search:
+        try:
+            customer = customer_model.get_customer_by_id(int(customer_id))
+        except (TypeError, ValueError):
+            customer = None
+        if customer:
+            phone = customer.get("phone") or ""
+            customer_search = customer["name"] + ((" — " + phone) if phone else "")
+    return {
+        "customer_id": customer_id,
+        "customer_search": customer_search,
+        "sale_date": request.form.get("sale_date") or today,
+        "discount": request.form.get("discount") if request.form.get("discount") is not None else "0",
+        "remarks": request.form.get("remarks") or "",
+        "items": items,
+    }
+
+
+def _products_for_sale_form(form_items):
+    products = list(product_model.get_products() or [])
+    known = set()
+    for product in products:
+        try:
+            known.add(int(product["id"]))
+        except (TypeError, ValueError, KeyError):
+            continue
+    for item in form_items or []:
+        raw = str(item.get("product_id") or "").strip()
+        if not raw:
+            continue
+        try:
+            product_id = int(Decimal(raw.replace(",", "")))
+        except Exception:
+            continue
+        if product_id in known:
+            continue
+        extra = product_model.get_product(product_id)
+        if extra:
+            products.append(extra)
+            known.add(product_id)
+    return products
+
+
+def _render_add_sale(today, form):
+    return render_template(
+        "sales/sale_create.html",
+        products=_products_for_sale_form(form.get("items")),
+        today=today,
+        form=form,
+    )
+
+
 @sales_bp.route("/sales/add", methods=["GET","POST"])  
 
 def add_sale():
@@ -175,181 +256,34 @@ def add_sale():
     today = date.today().isoformat()
 
     if request.method == "POST":
-
+        form = _posted_sale_form(today)
         try:
-
-            # ==========================================
-            # 1. Get Sale Information
-            # ==========================================
-
-            customer_id = (request.form.get("customer_id") or "").strip()
-            if not customer_id:
-                raise ValueError("Please select a customer.")
-
-            sale_date = request.form["sale_date"]
-
-            remarks = request.form.get(
-                "remarks",
-                ""
-            )           
-
-            # ==========================================
-            # 2. Validate Discount
-            # ==========================================
-
-            discount_value = request.form.get(
-                "discount",
-                "0"
-                ).strip()
-
-            try:
-                discount = float(
-                    discount_value
-                    if discount_value
-                    else 0
-                )
-            except ValueError:
-                raise ValueError(
-                "Discount must be a valid percentage."
-            )
-
-            if discount < 0 or discount > 100:
-                raise ValueError(
-                "Discount must be between 0% and 100%."
-            )
-
-            # ==========================================
-            # 3. Get Sale Items
-            # ==========================================
-
-            products = request.form.getlist(
-                "product_id[]"
-            )
-
-            qtys = request.form.getlist(
-                "qty[]"
-            )
-
-            prices = request.form.getlist(
-                "price[]"
-            )
-
-            items = []
-
-            # ==========================================
-            # 4. Validate & Prepare Items
-            # ==========================================
-
-            for i in range(len(products)):
-
-                if not products[i]:
-                    continue
-
-                qty_value = qtys[i].strip()
-                price_value = prices[i].strip()
-
-                qty = (
-                    int(qty_value)
-                    if qty_value
-                    else 0
-                )
-
-                price = (
-                    float(price_value)
-                    if price_value
-                    else 0.0
-                )
-
-                if qty <= 0:
-                    raise ValueError(
-                        "Quantity must be greater than zero."
-                    )
-
-                if price < 0:
-                    raise ValueError(
-                        "Price cannot be negative."
-                    )
-
-                items.append({
-                    "product_id": products[i],
-                    "qty": qty,
-                    "price": price
-                })
-
-            # ==========================================
-            # 5. Validate Items
-            # ==========================================
-
-            if not items:
-                raise ValueError(
-                    "At least one product is required."
-                )
-
-            # ==========================================
-            # 6. Create Sale
-            # ==========================================
-
-            sale_id = sales_model.create_sale(
-                customer_id,
-                sale_date,
-                remarks,
-                discount,
+            items = [
+                {
+                    "product_id": row["product_id"],
+                    "qty": row["qty"],
+                    "price": row["price"],
+                }
+                for row in form["items"]
+            ]
+            sales_model.create_sale(
+                form["customer_id"],
+                form["sale_date"],
+                form["remarks"],
+                form["discount"],
                 items,
                 session.get("user_id"),
             )
-
-            # ==========================================
-            # 7. Success
-            # ==========================================
-
-            flash(
-                "Sale created successfully",
-                "success"
-            )
-
-            return redirect(
-                url_for("sales.list_sales")
-            )
-
+            flash("Sale created successfully", "success")
+            return redirect(url_for("sales.list_sales"))
         except ValueError as ex:
-
-            flash(
-                str(ex),
-                "danger"
-            )
-
-        except Exception as ex:
-
+            flash(str(ex), "danger")
+        except Exception:
             traceback.print_exc()
+            flash("Could not save this sale. Please try again.", "danger")
+        return _render_add_sale(today, form)
 
-            flash(
-                "Something went wrong: " + str(ex),
-                "danger"
-            )
-
-        # ==========================================
-        # Reload Sale Page After Error
-        # ==========================================
-
-        products = product_model.get_products()
-
-        return render_template(
-            "sales/sale_create.html",
-            products=products,
-            today=today
-        )
-
-    # ==============================================
-    # GET REQUEST
-    # ==============================================
-
-    products = product_model.get_products()
-
-    return render_template(
-        "sales/sale_create.html",
-        products=products,
-        today=today
-    )
+    return _render_add_sale(today, _empty_sale_form(today))
 
 @sales_bp.route("/sales/view/<int:sale_id>", methods=["GET"])
 def sale_view(sale_id):

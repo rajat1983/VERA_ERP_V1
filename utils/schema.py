@@ -47,6 +47,43 @@ def _add_column(cur, table, column, ddl):
         cur.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
+def ensure_customer_columns(cur):
+    """Columns used by sales invoices and Quick Add Customer. Existing data is not rewritten."""
+    if not _has_table(cur, "customers"):
+        return {"status": "no_table"}
+    _add_column(cur, "customers", "email", "email VARCHAR(120) DEFAULT NULL")
+    _add_column(cur, "customers", "phone", "phone VARCHAR(20) DEFAULT NULL")
+    _add_column(cur, "customers", "gst_no", "gst_no VARCHAR(32) DEFAULT NULL")
+    _add_column(cur, "customers", "address", "address TEXT DEFAULT NULL")
+    _add_column(cur, "customers", "city", "city VARCHAR(80) DEFAULT NULL")
+    _add_column(cur, "customers", "state", "state VARCHAR(80) DEFAULT NULL")
+    _add_column(cur, "customers", "pincode", "pincode VARCHAR(20) DEFAULT NULL")
+    return {"status": "ok"}
+
+
+def ensure_sale_item_snapshots(cur):
+    """Add invoice-line snapshot columns. Existing values are never overwritten."""
+    if not _has_table(cur, "sale_items"):
+        return {"status": "no_table"}
+    _add_column(cur, "sale_items", "product_name", "product_name VARCHAR(200) DEFAULT NULL")
+    _add_column(
+        cur,
+        "sale_items",
+        "product_description",
+        "product_description TEXT DEFAULT NULL",
+    )
+    _add_column(cur, "sale_items", "hsn_code", "hsn_code VARCHAR(20) DEFAULT NULL")
+    _add_column(cur, "sale_items", "unit", "unit VARCHAR(80) DEFAULT NULL")
+    _add_column(cur, "sale_items", "tax_rate", "tax_rate DECIMAL(5,2) DEFAULT NULL")
+    if _has_column(cur, "sale_items", "qty"):
+        cur.execute("SHOW COLUMNS FROM sale_items LIKE 'qty'")
+        qty_col = cur.fetchone() or {}
+        qty_type = str(qty_col.get("Type") or qty_col.get("type") or "").lower()
+        if qty_type.startswith("int") or qty_type.startswith("bigint") or qty_type.startswith("smallint"):
+            cur.execute("ALTER TABLE sale_items MODIFY COLUMN qty DECIMAL(12,3) NOT NULL")
+    return {"status": "ok"}
+
+
 def _ensure_line_unit_cost(cur):
     """Historical product cost on sale lines for accurate gross profit."""
     if _has_table(cur, "sale_items"):
@@ -274,9 +311,12 @@ def ensure_schema():
             _add_column(cur, "sales", "payment_status", "payment_status VARCHAR(20) NOT NULL DEFAULT 'Pending'")
             _add_column(cur, "sales", "paid_amount", "paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0")
             _add_column(cur, "sales", "created_by", "created_by INT DEFAULT NULL")
+            _add_column(cur, "sales", "remarks", "remarks TEXT DEFAULT NULL")
             _ensure_status_varchar(cur, "sales", "sale_status", "Confirmed")
             _ensure_status_varchar(cur, "sales", "payment_status", "Pending")
         _ensure_line_unit_cost(cur)
+        ensure_sale_item_snapshots(cur)
+        ensure_customer_columns(cur)
 
         if _has_table(cur, "purchases"):
             _add_column(cur, "purchases", "discount", "discount DECIMAL(10,2) NOT NULL DEFAULT 0")

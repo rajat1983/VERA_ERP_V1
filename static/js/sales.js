@@ -416,11 +416,16 @@ function calculateInvoiceTotal() {
 // ==========================================
 // Validate Before Submit
 // ==========================================
-const saleForm = document.querySelector("form");
+const saleForm = document.getElementById("saleForm") || document.querySelector("form");
 
 if (saleForm) {
 
     saleForm.addEventListener("submit", function (e) {
+
+        if (saleForm.dataset.busy === "1") {
+            e.preventDefault();
+            return;
+        }
 
         const rows = document.querySelectorAll("#items tbody tr");
 
@@ -502,9 +507,12 @@ if (saleForm) {
         }).then((result) => {
 
             if (result.isConfirmed) {
-
+                saleForm.dataset.busy = "1";
+                const submitBtn = saleForm.querySelector("[type=submit]");
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                }
                 saleForm.submit();
-
             }
 
         });
