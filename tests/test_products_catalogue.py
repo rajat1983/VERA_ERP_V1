@@ -258,12 +258,24 @@ def _cleanup():
         conn.close()
 
 
+def _seed_masters():
+    product_model.ensure_category("Grocery")
+    product_model.ensure_unit("pcs")
+    product_model.resolve_product_type("finished_goods")
+
+
 @pytest.fixture
 def shops():
     _ensure_product_schema()
     _cleanup()
     a = tenant_model.create_tenant("Catalogue A", shop_code=CODES[0])
     b = tenant_model.create_tenant("Catalogue B", shop_code=CODES[1])
+    for tenant in (a, b):
+        ctx = _ctx(tenant["id"])
+        try:
+            _seed_masters()
+        finally:
+            ctx.pop()
     yield a, b
     _cleanup()
 
@@ -295,7 +307,7 @@ def _payload(sku, **overrides):
         "hsn_code": None,
         "unit": "pcs",
         "product_type": "finished_goods",
-        "category": None,
+        "category": "Grocery",
         "description": None,
         "status": "active",
     }
@@ -694,6 +706,7 @@ def _product_form(**extra):
         "sku": extra.pop("sku", "IMG-SKU"),
         "unit": "pcs",
         "product_type": "finished_goods",
+        "category": "Grocery",
         "status": "active",
         "stock_qty": "1",
         "reorder_level": "0",
@@ -1034,4 +1047,165 @@ def test_add_duplicate_sku_preserves_form(shops, monkeypatch):
     assert captured["kwargs"]["form"]["name"] == "Second"
     assert captured["kwargs"]["product_code"] == "DUP-ADD"
     assert any("SKU" in msg or "already exists" in msg.lower() for msg, _cat in captured["flashes"])
+
+
+def _post_edit(monkeypatch, product_id, data, tenant_id):
+    from controllers import product_controller as pc
+
+    monkeypatch.setattr(pc, "_require_product_write", lambda action: None)
+    captured = {"flashes": [], "redirects": []}
+
+    def fake_render(template, **kwargs):
+        captured["template"] = template
+        captured["kwargs"] = kwargs
+        return "rendered"
+
+    monkeypatch.setattr(pc, "render_template", fake_render)
+    monkeypatch.setattr(pc, "flash", lambda msg, cat="info": captured["flashes"].append((msg, cat)))
+    monkeypatch.setattr(pc, "redirect", lambda url: captured["redirects"].append(url) or url)
+    monkeypatch.setattr(pc, "url_for", lambda endpoint, **k: "/" + endpoint.replace("product.", ""))
+    ctx = _app.test_request_context("/products/edit/%s" % product_id, method="POST", data=data)
+    ctx.push()
+    session["tenant_id"] = tenant_id
+    session["role"] = "admin"
+    g.tenant_id = tenant_id
+    try:
+        captured["result"] = pc.edit_product(product_id)
+        return captured
+    finally:
+        ctx.pop()
+
+
+def test_edit_success_keeps_stock_price_and_movements(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(
+            _payload("ED-OK", name="Before", stock_qty="7", cost_price="11", selling_price="22", mrp="25", tax_rate="5")
+        )
+        before = product_model.get_product(pid)
+        moves_before = list(_movements(pid, tenant_a["id"]))
+        product_model.update_product(
+            pid,
+            _payload(
+                "ED-OK",
+                name="After",
+                barcode="ED-OK-BC2",
+                reorder_level=9,
+                low_stock_threshold=3,
+                stock_qty="999",
+                cost_price="1",
+                selling_price="2",
+                mrp="3",
+                tax_rate="18",
+            ),
+        )
+        after = product_model.get_product(pid)
+        assert after["name"] == "After"
+        assert after["barcode"] == "ED-OK-BC2"
+        assert int(after["reorder_level"]) == 9
+        assert Decimal(str(after["stock_qty"])) == Decimal(str(before["stock_qty"]))
+        assert Decimal(str(after["cost_price"])) == Decimal(str(before["cost_price"]))
+        assert Decimal(str(after["selling_price"])) == Decimal(str(before["selling_price"]))
+        assert Decimal(str(after["mrp"])) == Decimal(str(before["mrp"]))
+        assert Decimal(str(after["tax_rate"])) == Decimal(str(before["tax_rate"]))
+        assert list(_movements(pid, tenant_a["id"])) == moves_before
+    finally:
+        ctx.pop()
+
+
+def test_edit_rejects_missing_and_invalid_lookups(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("ED-LK", name="Lookups"))
+        with pytest.raises(ValueError, match="Category"):
+            product_model.update_product(pid, _payload("ED-LK", name="Lookups", category=""))
+        with pytest.raises(ValueError, match="not valid"):
+            product_model.update_product(pid, _payload("ED-LK", name="Lookups", category="NoSuchCat"))
+        with pytest.raises(ValueError, match="not valid"):
+            product_model.update_product(pid, _payload("ED-LK", name="Lookups", unit="furlong"))
+        with pytest.raises(ValueError, match="not valid"):
+            product_model.update_product(pid, _payload("ED-LK", name="Lookups", product_type="ghost_type"))
+        with pytest.raises(ValueError, match="Status"):
+            product_model.update_product(pid, _payload("ED-LK", name="Lookups", status="archived"))
+        with pytest.raises(ValueError, match="cannot be negative"):
+            product_model.update_product(pid, _payload("ED-LK", name="Lookups", reorder_level="-1"))
+    finally:
+        ctx.pop()
+
+
+def test_edit_duplicate_name_sku_barcode(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        first = product_model.add_product(_payload("ED-A", name="Alpha", barcode="BC-A"))
+        second = product_model.add_product(_payload("ED-B", name="Beta", barcode="BC-B"))
+        with pytest.raises(ValueError, match="SKU"):
+            product_model.update_product(second, _payload("ED-A", name="Beta", barcode="BC-B"))
+        with pytest.raises(ValueError, match="Barcode"):
+            product_model.update_product(second, _payload("ED-B", name="Beta", barcode="BC-A"))
+        with pytest.raises(ValueError, match="name"):
+            product_model.update_product(second, _payload("ED-B", name="Alpha", barcode="BC-B"))
+        product_model.update_product(first, _payload("ED-A", name="Alpha", barcode="BC-A"))
+    finally:
+        ctx.pop()
+
+
+def test_edit_tenant_isolation_and_form_preserve(shops, monkeypatch):
+    tenant_a, tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("ED-ISO", name="Owned", stock_qty="2"))
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_b["id"])
+    try:
+        assert product_model.get_product_by_id(pid) is None
+        from werkzeug.exceptions import NotFound
+
+        with pytest.raises(NotFound):
+            from controllers import product_controller as pc
+
+            pc._require_product_write = lambda action: None
+            pc.edit_product(pid)
+    finally:
+        ctx.pop()
+
+    captured = _post_edit(
+        monkeypatch,
+        pid,
+        {
+            "name": "Tried Rename",
+            "sku": "ED-ISO",
+            "category": "",
+            "category_search": "",
+            "unit": "pcs",
+            "unit_search": "pcs",
+            "product_type": "finished_goods",
+            "type_search": "Finished goods",
+            "status": "inactive",
+            "barcode": "NEW-BC",
+            "description": "kept",
+            "reorder_level": "8",
+        },
+        tenant_a["id"],
+    )
+    assert captured["template"] == "products/edit.html"
+    shown = captured["kwargs"]["product"]
+    assert shown["name"] == "Tried Rename"
+    assert shown["status"] == "inactive"
+    assert shown["description"] == "kept"
+    assert shown["sku"] == "ED-ISO"
+    assert Decimal(str(shown["stock_qty"])) == Decimal("2")
+    assert captured["kwargs"]["type_label"] == "Finished goods"
+    assert any("Category" in msg for msg, _cat in captured["flashes"])
+    still = None
+    ctx = _ctx(tenant_a["id"])
+    try:
+        still = product_model.get_product(pid)
+    finally:
+        ctx.pop()
+    assert still["name"] == "Owned"
+
 

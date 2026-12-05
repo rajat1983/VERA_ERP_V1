@@ -60,7 +60,7 @@
 DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest \
   tests/test_products_catalogue.py tests/test_product_schema_uniques.py \
   tests/test_purchase_quick_add.py tests/test_product_masters.py -q
-29 passed in 3.42s
+33 passed in 4.84s
 ```
 
 Full `tests/` with `--ignore=tests/test_isolation.py` (module-level `from app import app` needs `requests`, missing from the venv): **71 passed, 14 failed**. Failures: Flask app tests (`ModuleNotFoundError: requests`) and `test_schema_versions` tenant default. Product catalogue, schema unique, masters, and purchase quick-add tests pass.
@@ -79,3 +79,10 @@ Full `tests/` with `--ignore=tests/test_isolation.py` (module-level `from app im
 - Failed create re-renders posted values, lookup labels, and the same SKU; uploaded images are deleted.
 - Intro copy: master data here; purchase price and GST on Add Purchase.
 - `product.js` is add-page only: image preview, required lookup checks, submit lock. Vendor/price helpers removed (unused on this page). Create / Create & create another are native submit buttons.
+
+## Product Edit (`/products/edit/<id>`)
+
+- Required name, category, unit, product type and status; lookups must already exist for the tenant (no silent `pcs` / `finished_goods` fallback, no post-commit master insert).
+- Failed update re-renders submitted values and lookup labels; stock and prices stay the stored values; new image is deleted; existing image is kept until a successful replace.
+- `product-edit.js` handles preview, lookup errors and submit lock. `calculateMargin` removed from this page.
+- Update SQL does not write stock, cost, selling price, MRP or tax. Tenant `WHERE` plus `FOR UPDATE`. Back link uses `url_for`.

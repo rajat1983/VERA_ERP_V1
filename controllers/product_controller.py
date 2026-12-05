@@ -214,6 +214,51 @@ def bulk_upload():
         return redirect(url_for("product.index"))
     return render_template("products/add.html", vendors=vendors, product_code=product_code)
 
+def _edit_display_product(product, form_values=None):
+    display = dict(product)
+    if form_values:
+        for key in (
+            "name",
+            "short_name",
+            "brand",
+            "category",
+            "product_type",
+            "unit",
+            "status",
+            "sku",
+            "barcode",
+            "hsn_code",
+            "reorder_level",
+            "low_stock_threshold",
+            "description",
+        ):
+            if key in form_values:
+                display[key] = form_values[key]
+    display["image"] = product.get("image")
+    display["stock_qty"] = product.get("stock_qty")
+    display["cost_price"] = product.get("cost_price")
+    display["selling_price"] = product.get("selling_price")
+    display["mrp"] = product.get("mrp")
+    display["tax_rate"] = product.get("tax_rate")
+    return display
+
+
+def _render_edit(product, vendors, form_values=None, type_label=None):
+    display = _edit_display_product(product, form_values)
+    label = type_label
+    if not label:
+        label = (form_values or {}).get("type_search") or product_model.type_display_name(
+            display.get("product_type")
+        )
+    return render_template(
+        "products/edit.html",
+        product=display,
+        vendors=vendors,
+        type_label=label,
+        form=form_values or {},
+    )
+
+
 @product_bp.route("/products/edit/<int:id>", methods=["GET", "POST"])
 def edit_product(id):
 
@@ -225,6 +270,10 @@ def edit_product(id):
 
     if request.method == "POST":
         _require_product_write("edit")
+        form_values = _add_form_values()
+        type_label = (form_values.get("type_search") or "").strip() or product_model.type_display_name(
+            form_values.get("product_type") or product.get("product_type")
+        )
         image_name = product["image"]
         new_image = None
         try:
@@ -233,7 +282,11 @@ def edit_product(id):
                 new_image = save_product_image(image, session.get("tenant_id"))
                 image_name = new_image
 
-            data = validate_product_numbers(_product_form_data(image_name), opening_stock=False)
+            data = validate_product_numbers(
+                _product_form_data(image_name),
+                opening_stock=False,
+                require_masters=True,
+            )
             if product_model.product_name_exists(data["name"], id):
                 raise ValueError("Product name already exists.")
 
@@ -245,20 +298,10 @@ def edit_product(id):
         except Exception as e:
             if new_image:
                 delete_product_image(new_image)
-            flash(f"Error : {e}", "danger")
-            return render_template(
-                "products/edit.html",
-                product=product,
-                vendors=vendors,
-                type_label=product_model.type_display_name(product.get("product_type")),
-            )
+            flash(str(e), "danger")
+            return _render_edit(product, vendors, form_values, type_label=type_label)
 
-    return render_template(
-        "products/edit.html",
-        product=product,
-        vendors=vendors,
-        type_label=product_model.type_display_name(product.get("product_type")),
-    )
+    return _render_edit(product, vendors)
 
 
 @product_bp.route("/products/categories")

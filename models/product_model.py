@@ -311,56 +311,136 @@ def get_product_by_id(id):
     cur.close()
     conn.close()
     return row
+def unit_exists(name):
+    name = (name or "").strip()
+    if not name:
+        return False
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT id FROM product_units WHERE tenant_id=%s AND LOWER(name)=LOWER(%s) LIMIT 1",
+        (_tid(), name),
+    )
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+    return bool(row)
+
+
+def require_existing_category(name):
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Category is required.")
+    if not category_exists(name):
+        raise ValueError("Category is not valid for this shop.")
+    return name
+
+
+def require_existing_unit(name):
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Unit is required.")
+    if not unit_exists(name):
+        raise ValueError("Unit is not valid for this shop.")
+    return name
+
+
+def require_existing_product_type(value):
+    value = (value or "").strip()
+    if not value:
+        raise ValueError("Product type is required.")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT code, name FROM product_types
+            WHERE tenant_id=%s AND (code=%s OR LOWER(name)=LOWER(%s))
+            LIMIT 1
+            """,
+            (_tid(), value, value),
+        )
+        row = cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+    if not row:
+        raise ValueError("Product type is not valid for this shop.")
+    return row["code"]
+
+
+def require_existing_brand(name):
+    name = (name or "").strip()
+    if not name:
+        return None
+    if not brand_exists(name):
+        raise ValueError("Brand is not valid for this shop.")
+    return name
+
+
 def update_product(id, data):
-    data = validate_product_numbers(data, opening_stock=False)
+    data = validate_product_numbers(data, opening_stock=False, require_masters=True)
+    data["category"] = require_existing_category(data.get("category"))
+    data["unit"] = require_existing_unit(data.get("unit"))
+    data["product_type"] = require_existing_product_type(data.get("product_type"))
+    data["brand"] = require_existing_brand(data.get("brand"))
+    if product_name_exists(data["name"], exclude_id=id):
+        raise ValueError("Product name already exists.")
     barcode = _blank(data.get("barcode"))
     assert_sku_barcode_unique(data["sku"], barcode, exclude_id=id)
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        cur.execute("""
-        UPDATE products SET
-            name=%s,
-            short_name=%s,
-            brand=%s,
-            sku=%s,
-            barcode=%s,
-            image=%s,
-            reorder_level=%s,
-            low_stock_threshold=%s,
-            hsn_code=%s,
-            unit=%s,
-            product_type=%s,
-            category=%s,
-            description=%s,
-            status=%s
-        WHERE id=%s AND tenant_id=%s
-    """, (
-        data["name"],
-        _blank(data.get("short_name")),
-        _blank(data.get("brand")),
-        data["sku"],
-        barcode,
-        data["image"],
-        data["reorder_level"],
-        _num(data.get("low_stock_threshold"), 0),
-        _blank(data.get("hsn_code")),
-        ensure_unit(data.get("unit")) or "pcs",
-        resolve_product_type(data.get("product_type")),
-        _blank(data.get("category")),
-        _blank(data.get("description")),
-        data["status"],
-        id,
-        _tid(),
-    ))
-        if cur.rowcount == 0:
-            cur.execute(
-                "SELECT id FROM products WHERE id=%s AND tenant_id=%s",
-                (id, _tid()),
-            )
-            if not cur.fetchone():
-                conn.rollback()
-                raise ValueError("Product not found.")
+        cur.execute(
+            """
+            SELECT id, cost_price, selling_price, mrp, tax_rate, stock_qty
+            FROM products
+            WHERE id=%s AND tenant_id=%s
+            FOR UPDATE
+            """,
+            (id, _tid()),
+        )
+        existing = cur.fetchone()
+        if not existing:
+            raise ValueError("Product not found.")
+        cur.execute(
+            """
+            UPDATE products SET
+                name=%s,
+                short_name=%s,
+                brand=%s,
+                sku=%s,
+                barcode=%s,
+                image=%s,
+                reorder_level=%s,
+                low_stock_threshold=%s,
+                hsn_code=%s,
+                unit=%s,
+                product_type=%s,
+                category=%s,
+                description=%s,
+                status=%s
+            WHERE id=%s AND tenant_id=%s
+            """,
+            (
+                data["name"],
+                _blank(data.get("short_name")),
+                _blank(data.get("brand")),
+                data["sku"],
+                barcode,
+                data["image"],
+                data["reorder_level"],
+                _num(data.get("low_stock_threshold"), 0),
+                _blank(data.get("hsn_code")),
+                data["unit"],
+                data["product_type"],
+                data["category"],
+                _blank(data.get("description")),
+                data["status"],
+                id,
+                _tid(),
+            ),
+        )
         conn.commit()
     except IntegrityError as e:
         conn.rollback()
@@ -371,8 +451,6 @@ def update_product(id, data):
     finally:
         cur.close()
         conn.close()
-    ensure_category(data.get("category"))
-    ensure_brand(data.get("brand"))
     return True
 
 

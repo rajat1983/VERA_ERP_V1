@@ -1,89 +1,64 @@
 {% extends "base.html" %}
 {% from "_macros.html" import csrf_input %}
+{% set f = form or {} %}
 {% block title %}Edit product — VERA ERP{% endblock %}
 {% block page_title %}Products{% endblock %}
 {% block content %}
 
+<div class="text-muted small mb-2">Products <span class="mx-1">›</span> Edit</div>
 <div class="page-header">
   <div>
     <h1>Edit product</h1>
-    <p>Inventory, pricing and tax for this item.</p>
+    <p>Update product master details. Purchase price, GST and stock quantity are not changed here.</p>
   </div>
   <span class="badge text-bg-light border">ID {{ product.id }}</span>
 </div>
 
 <div class="container-fluid px-0">
 
-    <form method="POST"
+    <form id="productEditForm" method="POST"
           enctype="multipart/form-data"
           class="needs-validation"
-          novalidate>
+          novalidate
+          data-vera-product-edit="1">
         {{ csrf_input() }}
 
         <div class="page-card">
 
             <div class="card-body">
+                <div id="productFormAlert" class="alert alert-danger d-none" role="alert">
+                    Please complete the required fields highlighted below.
+                </div>
 
                 <div class="row">
-
-                    <!-- LEFT PANEL -->
 
                     <div class="col-lg-4">
 
                         <div class="card border">
 
                             <div class="card-header bg-light">
-
-                                <strong>
-
-                                    <i class="bi bi-image"></i>
-
-                                    Product Image
-
-                                </strong>
-
+                                <strong><i class="bi bi-image"></i> Product Image</strong>
                             </div>
 
                             <div class="card-body text-center">
 
                                 {% if product.image %}
-
                                 <img
                                     id="previewImage"
                                     src="{{ url_for('static', filename='uploads/products/' + product.image) }}"
                                     class="img-thumbnail mb-3"
+                                    alt="Product image"
                                     style="width:180px;height:180px;object-fit:cover;">
-
                                 {% else %}
-
-                                <div
-                                    id="previewImage"
-                                    class="product-placeholder-large mb-3">
-
+                                <div id="previewImage" class="product-placeholder-large mb-3">
                                     <i class="bi bi-box-seam"></i>
-
-                                    <div class="mt-2">
-
-                                        No Product Image
-
-                                    </div>
-
+                                    <div class="mt-2">No Product Image</div>
                                 </div>
-
                                 {% endif %}
 
-                                <input
-                                    type="file"
-                                    name="image"
-                                    class="form-control"
-                                    accept=".jpg,.jpeg,.png,.webp"
-                                    onchange="previewProductImage(this)">
-
-                                <small class="text-muted">
-
-                                    JPG / PNG / WEBP
-
-                                </small>
+                                <label class="form-label visually-hidden" for="image">Replace product image</label>
+                                <input type="file" id="image" name="image" class="form-control" accept=".jpg,.jpeg,.png,.webp">
+                                <small class="text-muted">JPG / PNG / WEBP</small>
 
                             </div>
 
@@ -91,166 +66,110 @@
 
                     </div>
 
-                    <!-- RIGHT PANEL -->
-
                     <div class="col-lg-8">
 
                         <div class="card border">
 
                             <div class="card-header bg-light">
-
-                                <strong>
-
-                                    <i class="bi bi-info-circle"></i>
-
-                                    Basic Information
-
-                                </strong>
-
+                                <strong><i class="bi bi-info-circle"></i> Basic Information</strong>
                             </div>
 
                             <div class="card-body">
 
                                 <div class="row">
 
-                                    <!-- Status -->
-
                                     <div class="col-md-6 mb-3">
-
-                                        <label class="form-label">
-
-                                            Status
-
-                                        </label>
-
-                                        <select
-                                            name="status"
-                                            class="form-select">
-
-                                            <option
-                                                value="active"
-                                                {% if product.status=="active" %}selected{% endif %}>
-
-                                                Active
-
-                                            </option>
-
-                                            <option
-                                                value="inactive"
-                                                {% if product.status=="inactive" %}selected{% endif %}>
-
-                                                Inactive
-
-                                            </option>
-
+                                        <label class="form-label" for="product_status">Status <span class="text-danger">*</span></label>
+                                        <select id="product_status" name="status" class="form-select" required>
+                                            <option value="active" {% if product.status=="active" %}selected{% endif %}>Active</option>
+                                            <option value="inactive" {% if product.status=="inactive" %}selected{% endif %}>Inactive</option>
                                         </select>
-
+                                        <div class="invalid-feedback">Choose a status.</div>
                                     </div>
 
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label">Name <span class="text-danger">*</span></label>
-                                        <input type="text" name="name" class="form-control" value="{{ product.name }}" required>
+                                        <label class="form-label" for="product_name">Name <span class="text-danger">*</span></label>
+                                        <input type="text" id="product_name" name="name" class="form-control" value="{{ product.name }}" required>
+                                        <div class="invalid-feedback">Enter a product name.</div>
                                     </div>
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label">Short name</label>
-                                        <input type="text" name="short_name" class="form-control" maxlength="80" value="{{ product.short_name or '' }}">
+                                        <label class="form-label" for="short_name">Short name</label>
+                                        <input type="text" id="short_name" name="short_name" class="form-control" maxlength="80" value="{{ product.short_name or '' }}">
                                     </div>
                                     <div class="col-md-6 mb-3">
                                         <label class="form-label" for="brand_search">Brand</label>
                                         <div class="customer-combobox position-relative">
                                           <input type="hidden" name="brand" id="brand" value="{{ product.brand or '' }}">
-                                          <input type="text" id="brand_search" class="form-control" value="{{ product.brand or '' }}" placeholder="Search brand" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brand_results">
+                                          <input type="text" id="brand_search" name="brand_search" class="form-control" value="{{ f.brand_search or product.brand or '' }}" placeholder="Search brand" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="brand_results">
                                           <div id="brand_results" class="customer-suggest" hidden role="listbox"></div>
                                         </div>
                                     </div>
                                     <div class="col-md-6 mb-3">
                                         <label class="form-label" for="category_search">Category <span class="text-danger">*</span></label>
                                         <div class="customer-combobox position-relative">
-                                          <input type="hidden" name="category" id="category" value="{{ product.category or '' }}">
-                                          <input type="text" id="category_search" class="form-control" value="{{ product.category or '' }}" placeholder="Select an option" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="category_results">
+                                          <input type="hidden" name="category" id="category" value="{{ product.category or '' }}" required>
+                                          <input type="text" id="category_search" name="category_search" class="form-control" value="{{ f.category_search or product.category or '' }}" placeholder="Select an option" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="category_results">
                                           <div id="category_results" class="customer-suggest" hidden role="listbox"></div>
                                         </div>
+                                        <div class="invalid-feedback d-block" id="category_error" hidden>Select a category.</div>
                                     </div>
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label" for="type_search">Product Type</label>
+                                        <label class="form-label" for="type_search">Product Type <span class="text-danger">*</span></label>
                                         <div class="customer-combobox position-relative">
-                                          <input type="hidden" name="product_type" id="product_type" value="{{ product.product_type or 'finished_goods' }}">
-                                          <input type="text" id="type_search" class="form-control" value="{{ type_label or product.product_type or '' }}" placeholder="Search product type" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="type_results">
+                                          <input type="hidden" name="product_type" id="product_type" value="{{ product.product_type or '' }}" required>
+                                          <input type="text" id="type_search" name="type_search" class="form-control" value="{{ type_label or f.type_search or '' }}" placeholder="Search product type" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="type_results">
                                           <div id="type_results" class="customer-suggest" hidden role="listbox"></div>
                                         </div>
+                                        <div class="invalid-feedback d-block" id="type_error" hidden>Select a product type.</div>
                                     </div>
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label" for="unit_search">Unit</label>
+                                        <label class="form-label" for="unit_search">Unit <span class="text-danger">*</span></label>
                                         <div class="customer-combobox position-relative">
-                                          <input type="hidden" name="unit" id="unit" value="{{ product.unit or 'pcs' }}">
-                                          <input type="text" id="unit_search" class="form-control" value="{{ product.unit or 'pcs' }}" placeholder="Search unit" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="unit_results">
+                                          <input type="hidden" name="unit" id="unit" value="{{ product.unit or '' }}" required>
+                                          <input type="text" id="unit_search" name="unit_search" class="form-control" value="{{ f.unit_search or product.unit or '' }}" placeholder="Search unit" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="unit_results">
                                           <div id="unit_results" class="customer-suggest" hidden role="listbox"></div>
                                         </div>
+                                        <div class="invalid-feedback d-block" id="unit_error" hidden>Select a unit.</div>
                                     </div>
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label">SKU</label>
-                                        <input type="text" name="sku" class="form-control" value="{{ product.sku }}" readonly>
+                                        <label class="form-label" for="product_sku">SKU</label>
+                                        <input type="text" id="product_sku" name="sku" class="form-control" value="{{ product.sku }}" readonly required>
                                     </div>
                                     <div class="col-md-6 mb-3">
-                                        <label class="form-label">Barcode</label>
-                                        <input type="text" name="barcode" class="form-control" maxlength="80" value="{{ product.barcode or '' }}">
+                                        <label class="form-label" for="barcode">Barcode</label>
+                                        <input type="text" id="barcode" name="barcode" class="form-control" maxlength="80" value="{{ product.barcode or '' }}">
                                     </div>
-                                    <!-- Inventory Section -->
 
                                     <div class="col-12">
-
                                         <hr>
-
-                                        <h5 class="text-primary mb-3">
-
-                                            <i class="bi bi-boxes"></i>
-
-                                            Inventory
-
-                                        </h5>
-
+                                        <h5 class="text-primary mb-3"><i class="bi bi-boxes"></i> Inventory</h5>
                                     </div>
 
-                                    <!-- Stock -->
-
                                     <div class="col-md-6 mb-3">
-
-                                        <label class="form-label">
-
-                                            Current Stock
-
-                                        </label>
-
-                                        <input
-                                            type="number"
-                                            class="form-control"
-                                            value="{{ product.stock_qty }}"
-                                            readonly
-                                            disabled>
-
+                                        <label class="form-label" for="stock_qty_display">Current Stock</label>
+                                        <input type="number" id="stock_qty_display" class="form-control" value="{{ product.stock_qty }}" readonly disabled>
                                         <div class="form-text">
                                             Stock is updated from inventory, sales, purchases, and POS.
                                             <a href="{{ url_for('inventory.adjust_stock') }}">Adjust stock</a>
                                         </div>
-
                                     </div>
 
                                     <div class="col-md-4 mb-3">
-                                        <label class="form-label">Reorder Level</label>
-                                        <input type="number" min="0" name="reorder_level" class="form-control" value="{{ product.reorder_level }}">
+                                        <label class="form-label" for="reorder_level">Reorder Level</label>
+                                        <input type="number" min="0" id="reorder_level" name="reorder_level" class="form-control" value="{{ product.reorder_level }}">
                                     </div>
                                     <div class="col-md-4 mb-3">
-                                        <label class="form-label">Minimum Stock</label>
-                                        <input type="number" min="0" name="low_stock_threshold" class="form-control" value="{{ product.low_stock_threshold or 0 }}">
+                                        <label class="form-label" for="low_stock_threshold">Minimum Stock</label>
+                                        <input type="number" min="0" id="low_stock_threshold" name="low_stock_threshold" class="form-control" value="{{ product.low_stock_threshold or 0 }}">
                                     </div>
 
                                     <div class="col-md-4 mb-3">
-                                        <label class="form-label">HSN</label>
-                                        <input type="text" name="hsn_code" class="form-control" value="{{ product.hsn_code or '' }}">
+                                        <label class="form-label" for="hsn_code">HSN</label>
+                                        <input type="text" id="hsn_code" name="hsn_code" class="form-control" value="{{ product.hsn_code or '' }}">
                                     </div>
                                     <div class="col-12 mb-3">
-                                        <label class="form-label">Description</label>
-                                        <textarea name="description" class="form-control" rows="3">{{ product.description or '' }}</textarea>
+                                        <label class="form-label" for="description">Description</label>
+                                        <textarea id="description" name="description" class="form-control" rows="3">{{ product.description or '' }}</textarea>
                                     </div>
 
                                 </div>
@@ -266,30 +185,16 @@
             </div>
 
             <div class="card-footer">
-
-                <div class="d-flex justify-content-between">
-
-                    <a href="/products"
-                       class="btn btn-outline-secondary">
-
+                <div class="d-flex flex-wrap gap-2 justify-content-between">
+                    <a href="{{ url_for('product.index') }}" class="btn btn-outline-secondary">
                         <i class="bi bi-arrow-left"></i>
-
                         Back
-
                     </a>
-
-                    <button
-                        type="submit"
-                        class="btn btn-primary">
-
+                    <button type="submit" id="btnUpdateProduct" class="btn btn-primary">
                         <i class="bi bi-floppy"></i>
-
                         Update Product
-
                     </button>
-
                 </div>
-
             </div>
 
         </div>
@@ -297,98 +202,8 @@
     </form>
 
 </div>
-<script>
 
-document.addEventListener("DOMContentLoaded", function () {
-
-    calculateMargin();
-
-});
-
-/* ------------------------------------------
-   Product Image Preview
-------------------------------------------- */
-
-function previewProductImage(input){
-
-    if(input.files && input.files[0]){
-
-        const reader = new FileReader();
-
-        reader.onload = function(e){
-
-            const preview = document.getElementById("previewImage");
-
-            if(preview.tagName === "IMG"){
-
-                preview.src = e.target.result;
-
-            }else{
-
-                preview.outerHTML = `
-                    <img
-                        id="previewImage"
-                        src="${e.target.result}"
-                        class="img-thumbnail mb-3"
-                        style="
-                            width:180px;
-                            height:180px;
-                            object-fit:cover;
-                        ">
-                `;
-
-            }
-
-        };
-
-        reader.readAsDataURL(input.files[0]);
-
-    }
-
-}
-
-/* ------------------------------------------
-   Profit Margin Calculator
-------------------------------------------- */
-
-function calculateMargin(){
-
-    let cost = parseFloat(document.getElementById("cost_price").value);
-
-    let selling = parseFloat(document.getElementById("selling_price").value);
-
-    if(isNaN(cost)) cost = 0;
-
-    if(isNaN(selling)) selling = 0;
-
-    let profit = selling - cost;
-
-    let percentage = 0;
-
-    if(cost > 0){
-
-        percentage = (profit / cost) * 100;
-
-    }
-
-    const field = document.getElementById("profit_margin");
-    if (!field) {
-        return;
-    }
-
-    field.value =
-        "₹ " +
-        profit.toFixed(2) +
-        " (" +
-        percentage.toFixed(2) +
-        "%)";
-
-    field.classList.remove("bg-success", "bg-warning", "bg-danger", "text-white");
-    field.classList.add("bg-light");
-}
-
-</script>
-
+<script src="{{ url_for('static', filename='js/product-edit.js') }}"></script>
 <script src="{{ url_for('static', filename='js/product-lookup.js') }}"></script>
 
 {% endblock %}
