@@ -527,3 +527,140 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
                 pass
         cur.close()
         conn.close()
+
+
+def get_pos_sale_by_id(pos_id):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT
+                ps.*,
+                IFNULL(c.name, 'Walk-in') AS customer_name,
+                c.address,
+                c.phone,
+                c.email,
+                c.gst_no AS customer_gstin,
+                c.city AS customer_city,
+                c.state AS customer_state,
+                c.pincode AS customer_pincode,
+                IFNULL(NULLIF(TRIM(u.full_name), ''), u.username) AS generated_by
+            FROM pos_sales ps
+            LEFT JOIN customers c
+                ON ps.customer_id = c.id AND c.tenant_id = ps.tenant_id
+            LEFT JOIN users u ON u.id = ps.created_by AND u.tenant_id = ps.tenant_id
+            WHERE ps.id = %s AND ps.tenant_id = %s
+            """,
+            (pos_id, tid()),
+        )
+        sale = cur.fetchone()
+        if not sale:
+            return None, []
+        cur.execute(
+            """
+            SELECT
+                psi.*,
+                psi.name AS product_name,
+                COALESCE(p.hsn_code, '') AS hsn_code,
+                COALESCE(p.unit, '') AS unit
+            FROM pos_sale_items psi
+            LEFT JOIN products p
+                ON psi.product_id = p.id AND p.tenant_id = psi.tenant_id
+            WHERE psi.pos_sale_id = %s AND psi.tenant_id = %s
+            ORDER BY psi.id
+            """,
+            (pos_id, tid()),
+        )
+        items = cur.fetchall() or []
+        sale = dict(sale)
+        sale["source"] = "pos"
+        sale["invoice_no"] = sale.get("bill_no")
+        sale["sale_status"] = sale.get("sale_status") or "Confirmed"
+        subtotal = Decimal(str(sale.get("subtotal") or 0))
+        discount_amount = Decimal(str(sale.get("discount_amount") or 0))
+        if subtotal > 0:
+            sale["discount"] = float(
+                (discount_amount * Decimal("100") / subtotal).quantize(Decimal("0.01"))
+            )
+        else:
+            sale["discount"] = 0
+        return sale, list(items)
+    finally:
+        cur.close()
+        conn.close()
+
+
+def cancel_pos_sale(pos_id):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT id, sale_status
+            FROM pos_sales
+            WHERE id = %s AND tenant_id = %s
+            FOR UPDATE
+            """,
+            (pos_id, tid()),
+        )
+        sale = cur.fetchone()
+        if not sale:
+            raise ValueError("POS bill not found.")
+        if (sale.get("sale_status") or "Confirmed") == "Cancelled":
+            raise ValueError("POS bill is already cancelled.")
+
+        cur.execute(
+            """
+            SELECT product_id, qty, item_type
+            FROM pos_sale_items
+            WHERE pos_sale_id = %s AND tenant_id = %s
+            """,
+            (pos_id, tid()),
+        )
+        items = cur.fetchall() or []
+        if not items:
+            raise ValueError("POS bill has no items to cancel.")
+
+        for item in items:
+            if (item.get("item_type") or "product") != "product" or not item.get("product_id"):
+                continue
+            cur.execute(
+                """
+                UPDATE products
+                SET stock_qty = stock_qty + %s
+                WHERE id = %s AND tenant_id = %s
+                """,
+                (item["qty"], item["product_id"], tid()),
+            )
+            if cur.rowcount == 0:
+                raise ValueError(
+                    "Unable to restore stock for Product ID %s." % item["product_id"]
+                )
+            cur.execute(
+                """
+                INSERT INTO stock_movements
+                (tenant_id, product_id, movement_type, quantity, reference_id, reference_type)
+                VALUES (%s, %s, 'sale', %s, %s, 'pos')
+                """,
+                (tid(), item["product_id"], item["qty"], pos_id),
+            )
+
+        cur.execute(
+            """
+            UPDATE pos_sales
+            SET sale_status = 'Cancelled'
+            WHERE id = %s AND tenant_id = %s
+            """,
+            (pos_id, tid()),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Unable to cancel POS bill.")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+

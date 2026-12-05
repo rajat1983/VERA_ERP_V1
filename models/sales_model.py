@@ -133,48 +133,129 @@ def _sale_user_label():
     return "IFNULL(NULLIF(TRIM(u.full_name), ''), u.username)"
 
 
-def _sale_filters(search, from_date, to_date, created_by):
+def _sale_filters(search, from_date, to_date, created_by, alias="s"):
     where = [
-        "s.tenant_id=%s",
-        "(s.invoice_no LIKE %s OR c.name LIKE %s OR IFNULL(u.full_name,'') LIKE %s OR IFNULL(u.username,'') LIKE %s)",
+        "%s.tenant_id=%%s" % alias,
+        (
+            "(%s.invoice_no LIKE %%s OR c.name LIKE %%s OR IFNULL(u.full_name,'') LIKE %%s "
+            "OR IFNULL(u.username,'') LIKE %%s)" % alias
+        ),
     ]
     like = f"%{search or ''}%"
     params = [tid(), like, like, like, like]
     if from_date:
-        where.append("s.sale_date >= %s")
+        where.append("%s.sale_date >= %%s" % alias)
         params.append(from_date)
     if to_date:
-        where.append("s.sale_date <= %s")
+        where.append("%s.sale_date <= %%s" % alias)
         params.append(to_date)
     if created_by:
-        where.append("s.created_by = %s")
+        where.append("%s.created_by = %%s" % alias)
         params.append(int(created_by))
     return " AND ".join(where), params
+
+
+def _pos_list_available(cur):
+    cur.execute(
+        """
+        SELECT COUNT(*) AS c FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME='pos_sales'
+        """
+    )
+    return cur.fetchone()["c"] > 0
+
+
+def _pos_list_sql(search, from_date, to_date, created_by):
+    like = f"%{search or ''}%"
+    where = [
+        "ps.tenant_id=%s",
+        (
+            "(ps.bill_no LIKE %s OR IFNULL(c.name, 'Walk-in') LIKE %s "
+            "OR IFNULL(u.full_name,'') LIKE %s OR IFNULL(u.username,'') LIKE %s)"
+        ),
+    ]
+    params = [tid(), like, like, like, like]
+    if from_date:
+        where.append("ps.sale_date >= %s")
+        params.append(from_date)
+    if to_date:
+        where.append("ps.sale_date <= %s")
+        params.append(to_date)
+    if created_by:
+        where.append("ps.created_by = %s")
+        params.append(int(created_by))
+    sql = """
+        SELECT ps.id,
+               ps.bill_no AS invoice_no,
+               IFNULL(ps.sale_status, 'Confirmed') AS sale_status,
+               ps.sale_date,
+               ps.total_amount,
+               CAST(0 AS DECIMAL(10,2)) AS discount,
+               ps.discount_amount,
+               ps.payment_status,
+               IFNULL(c.name, 'Walk-in') AS customer_name,
+               ps.created_by,
+               %s AS generated_by,
+               CONVERT('pos' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source
+        FROM pos_sales ps
+        LEFT JOIN customers c ON ps.customer_id = c.id AND c.tenant_id = ps.tenant_id
+        LEFT JOIN users u ON u.id = ps.created_by AND u.tenant_id = ps.tenant_id
+        WHERE %s
+    """ % (
+        _sale_user_label(),
+        " AND ".join(where),
+    )
+    return sql, params
+
+
+def _invoice_list_sql(search, from_date, to_date, created_by):
+    where, params = _sale_filters(search, from_date, to_date, created_by, alias="s")
+    sql = f"""
+        SELECT s.id,
+               s.invoice_no,
+               IFNULL(s.sale_status, 'Confirmed') AS sale_status,
+               s.sale_date,
+               s.total_amount,
+               s.discount,
+               s.discount_amount,
+               s.payment_status,
+               c.name AS customer_name,
+               s.created_by,
+               {_sale_user_label()} AS generated_by,
+               CONVERT('invoice' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source
+        FROM sales s
+        JOIN customers c ON s.customer_id = c.id AND c.tenant_id = s.tenant_id
+        LEFT JOIN users u ON u.id = s.created_by AND u.tenant_id = s.tenant_id
+        WHERE {where}
+    """
+    return sql, params
+
+
+def _combined_sales_sql(cur, search, from_date, to_date, created_by):
+    invoice_sql, invoice_params = _invoice_list_sql(search, from_date, to_date, created_by)
+    if not _pos_list_available(cur):
+        return invoice_sql, invoice_params
+    pos_sql, pos_params = _pos_list_sql(search, from_date, to_date, created_by)
+    sql = "SELECT * FROM (%s UNION ALL %s) AS listed" % (invoice_sql, pos_sql)
+    return sql, invoice_params + pos_params
 
 
 def get_all_sales(search, limit, offset, from_date=None, to_date=None, created_by=None):
     conn = get_db_connection()
     cur = conn.cursor()
-    where, params = _sale_filters(search, from_date, to_date, created_by)
-    params.extend([limit, offset])
-    cur.execute(
-        f"""
-        SELECT s.id, s.invoice_no, s.sale_status, s.sale_date, s.total_amount, s.discount,
-               s.payment_status, c.name AS customer_name,
-               s.created_by, {_sale_user_label()} AS generated_by
-        FROM sales s
-        JOIN customers c ON s.customer_id = c.id AND c.tenant_id = s.tenant_id
-        LEFT JOIN users u ON u.id = s.created_by AND u.tenant_id = s.tenant_id
-        WHERE {where}
-        ORDER BY s.id DESC
-        LIMIT %s OFFSET %s
-        """,
-        params,
-    )
-    data = cur.fetchall()
-    cur.close()
-    conn.close()
-    return data
+    try:
+        sql, params = _combined_sales_sql(cur, search, from_date, to_date, created_by)
+        params = list(params)
+        params.extend([limit, offset])
+        cur.execute(
+            sql + " ORDER BY sale_date DESC, id DESC LIMIT %s OFFSET %s",
+            params,
+        )
+        data = cur.fetchall()
+        return list(data) if data else []
+    finally:
+        cur.close()
+        conn.close()
 
 def create_sale(customer_id, sale_date, remarks, discount, items, created_by=None):
     customer_id = _parse_positive_id(customer_id, "Customer")
@@ -683,21 +764,13 @@ def update_sale(sale_id, customer_id, discount, items):
 def get_sale_count(search, from_date=None, to_date=None, created_by=None):
     conn = get_db_connection()
     cur = conn.cursor()
-    where, params = _sale_filters(search, from_date, to_date, created_by)
-    cur.execute(
-        f"""
-        SELECT COUNT(*) AS total
-        FROM sales s
-        JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
-        LEFT JOIN users u ON u.id = s.created_by AND u.tenant_id = s.tenant_id
-        WHERE {where}
-        """,
-        params,
-    )
-    total = cur.fetchone()["total"]
-    cur.close()
-    conn.close()
-    return total
+    try:
+        sql, params = _combined_sales_sql(cur, search, from_date, to_date, created_by)
+        cur.execute("SELECT COUNT(*) AS total FROM (%s) AS listed" % sql, params)
+        return int(cur.fetchone()["total"] or 0)
+    finally:
+        cur.close()
+        conn.close()
 
 def sale_search(q):
     conn = get_db_connection()
@@ -874,19 +947,17 @@ def get_sales_summary(from_date=None, to_date=None, created_by=None, search=""):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        where, params = _sale_filters(search, from_date, to_date, created_by)
+        sql, params = _combined_sales_sql(cur, search, from_date, to_date, created_by)
         cur.execute(
-            f"""
+            """
             SELECT
-                COUNT(CASE WHEN s.sale_status = 'Confirmed' THEN 1 END) AS total_sales,
-                COUNT(CASE WHEN s.sale_status = 'Confirmed' AND s.sale_date = CURDATE() THEN 1 END) AS today_sales,
-                COALESCE(SUM(CASE WHEN s.sale_status = 'Confirmed' THEN s.total_amount ELSE 0 END), 0) AS total_revenue,
-                COUNT(CASE WHEN s.sale_status = 'Cancelled' THEN 1 END) AS cancelled_sales
-            FROM sales s
-            JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
-            LEFT JOIN users u ON u.id = s.created_by AND u.tenant_id = s.tenant_id
-            WHERE {where}
-            """,
+                COUNT(CASE WHEN listed.sale_status = 'Confirmed' THEN 1 END) AS total_sales,
+                COUNT(CASE WHEN listed.sale_status = 'Confirmed' AND listed.sale_date = CURDATE() THEN 1 END) AS today_sales,
+                COALESCE(SUM(CASE WHEN listed.sale_status = 'Confirmed' THEN listed.total_amount ELSE 0 END), 0) AS total_revenue,
+                COUNT(CASE WHEN listed.sale_status = 'Cancelled' THEN 1 END) AS cancelled_sales
+            FROM (%s) AS listed
+            """
+            % sql,
             params,
         )
         return cur.fetchone()

@@ -8,7 +8,7 @@ from werkzeug.exceptions import BadRequest
 
 from controllers import sales_controller as sc
 from db import get_db_connection
-from models import customer_model, product_model, sales_model, tenant_model
+from models import customer_model, pos_model, product_model, sales_model, tenant_model
 from utils.schema import ensure_sale_item_snapshots, ensure_schema
 from utils.test_db import assert_test_database
 
@@ -32,6 +32,10 @@ def _cleanup():
         if ids:
             fmt = ",".join(["%s"] * len(ids))
             for table in (
+                "pos_payments",
+                "pos_sale_items",
+                "pos_sales",
+                "pos_sessions",
                 "sale_items",
                 "sales",
                 "stock_movements",
@@ -423,6 +427,29 @@ def test_zero_price_line_allowed_negative_rejected(shops):
         ctx.pop()
 
 
+def test_sale_create_template_does_not_use_dict_items_method():
+    from jinja2 import Environment
+
+    form = {
+        "items": [{"product_id": "9", "qty": "1.2", "price": "0.00"}],
+        "customer_id": "1",
+    }
+    env = Environment()
+    with pytest.raises(TypeError, match="not iterable"):
+        env.from_string("{% for item in form.items %}{{ item.qty }}{% endfor %}").render(
+            form=form
+        )
+    assert (
+        env.from_string("{% for item in form['items'] %}{{ item.qty }}{% endfor %}").render(
+            form=form
+        )
+        == "1.2"
+    )
+    source = Path("templates/sales/sale_create.html").read_text(encoding="utf-8")
+    assert "form['items']" in source
+    assert "for item in form.items %}" not in source
+
+
 def test_add_sale_js_allows_zero_price_and_rejects_excess_qty_decimals():
     js = Path("static/js/sales.js").read_text(encoding="utf-8")
     html = Path("templates/sales/sale_create.html").read_text(encoding="utf-8")
@@ -751,3 +778,54 @@ def test_form_values_preserved_after_failed_submit(shops, monkeypatch):
         assert captured["template"] == "sales/sale_create.html"
     finally:
         ctx.pop()
+
+
+def test_sales_list_includes_pos_bills_and_isolates_tenants(shops):
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    ctx_a = _ctx(tenant_a["id"])
+    try:
+        cid = _customer("91" + stamp)
+        pid = product_model.add_product(_payload("POSL%s" % stamp, stock_qty=10, selling_price=20, tax_rate=5))
+        invoice_id = sales_model.create_sale(
+            **_sale_kwargs(cid, pid, items=[{"product_id": pid, "qty": 1, "price": 20}])
+        )
+        pos_model.start_session(session.get("user_id"))
+        pos = pos_model.complete_sale(
+            session.get("user_id"),
+            None,
+            [{"item_type": "product", "product_id": pid, "qty": 1}],
+            0,
+            "cash",
+            [],
+        )
+        rows = sales_model.get_all_sales("", 20, 0)
+        sources = {row["source"]: row for row in rows}
+        assert sources["invoice"]["id"] == invoice_id
+        assert sources["pos"]["id"] == pos["id"]
+        assert sources["pos"]["invoice_no"] == pos["bill_no"]
+        assert sources["pos"]["customer_name"] == "Walk-in"
+        found = sales_model.get_all_sales(pos["bill_no"], 20, 0)
+        assert len(found) == 1
+        assert found[0]["source"] == "pos"
+        sale, items = pos_model.get_pos_sale_by_id(pos["id"])
+        assert sale["source"] == "pos"
+        assert items[0]["product_name"]
+        assert _stock(pid) == Decimal("8")
+        pos_model.cancel_pos_sale(pos["id"])
+        assert _stock(pid) == Decimal("9")
+        cancelled = sales_model.get_all_sales(pos["bill_no"], 20, 0)[0]
+        assert cancelled["sale_status"] == "Cancelled"
+        with pytest.raises(ValueError, match="already cancelled"):
+            pos_model.cancel_pos_sale(pos["id"])
+    finally:
+        ctx_a.pop()
+
+    ctx_b = _ctx(tenant_b["id"])
+    try:
+        assert sales_model.get_all_sales(pos["bill_no"], 20, 0) == []
+        missing, _items = pos_model.get_pos_sale_by_id(pos["id"])
+        assert missing is None
+    finally:
+        ctx_b.pop()
+

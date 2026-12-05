@@ -47,6 +47,19 @@ def _add_column(cur, table, column, ddl):
         cur.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
+def ensure_pos_sale_status(cur):
+    """POS bills listed on /sales need a cancel status. Existing rows stay Confirmed."""
+    if not _has_table(cur, "pos_sales"):
+        return {"status": "no_table"}
+    _add_column(
+        cur,
+        "pos_sales",
+        "sale_status",
+        "sale_status VARCHAR(20) NOT NULL DEFAULT 'Confirmed'",
+    )
+    return {"status": "ok"}
+
+
 def ensure_customer_columns(cur):
     """Columns used by sales invoices and Quick Add Customer. Existing data is not rewritten."""
     if not _has_table(cur, "customers"):
@@ -317,6 +330,7 @@ def ensure_schema():
         _ensure_line_unit_cost(cur)
         ensure_sale_item_snapshots(cur)
         ensure_customer_columns(cur)
+        ensure_pos_sale_status(cur)
 
         if _has_table(cur, "purchases"):
             _add_column(cur, "purchases", "discount", "discount DECIMAL(10,2) NOT NULL DEFAULT 0")

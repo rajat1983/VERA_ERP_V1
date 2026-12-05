@@ -463,7 +463,7 @@
                   {% if r.module == "Sale" and can('view', 'sales') %}
                     <a href="{{ url_for('sales.sale_view', sale_id=r.record_id) }}">{{ r.number }}</a>
                   {% elif r.module == "POS" and plan_allows('pos') %}
-                    <a href="{{ url_for('pos.index') }}">{{ r.number }}</a>
+                    <a href="{{ url_for('sales.pos_sale_view', pos_id=r.record_id) }}">{{ r.number }}</a>
                   {% elif r.module == "Purchase" and can('view', 'purchase') %}
                     <a href="{{ url_for('purchase.view_purchase', id=r.record_id) }}">{{ r.number }}</a>
                   {% else %}
@@ -524,7 +524,7 @@
                   {% if p.source == 'POS' %}
                     <span class="badge text-bg-info">POS</span>
                     {% if plan_allows('pos') %}
-                    <a href="{{ url_for('pos.index') }}">{{ p.invoice_no }}</a>
+                    <a href="{{ url_for('sales.pos_sale_view', pos_id=p.pos_sale_id) }}">{{ p.invoice_no }}</a>
                     {% else %}
                     {{ p.invoice_no }}
                     {% endif %}

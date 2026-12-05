@@ -7,17 +7,22 @@
 <div class="page-header">
   <div>
     <h1>Sales</h1>
-    <p>Invoices, GST, and stock-out.</p>
+    <p>Invoice sales and POS bills. Open a POS bill from this list to review, print, or cancel it.</p>
   </div>
-  {% if can('create', 'sales') %}
-  <a href="/sales/add" class="btn btn-primary">New sale</a>
-  {% endif %}
+  <div class="d-flex gap-2">
+    {% if plan_allows('pos') and can('create', 'sales') %}
+    <a href="{{ url_for('pos.index') }}" class="btn btn-outline-primary">Open POS</a>
+    {% endif %}
+    {% if can('create', 'sales') %}
+    <a href="/sales/add" class="btn btn-primary">New sale</a>
+    {% endif %}
+  </div>
 </div>
 
 <div class="row g-3 mb-3">
   <div class="col-6 col-xl-3">
     <div class="dash-kpi">
-      <div class="dash-kpi-label">Confirmed invoices</div>
+      <div class="dash-kpi-label">Confirmed sales</div>
       <div class="dash-kpi-value">{{ sales_summary.total_sales or 0 }}</div>
     </div>
   </div>
@@ -77,7 +82,8 @@
     <table class="table vera-table table-hover align-middle">
       <thead>
         <tr>
-          <th>Invoice</th>
+          <th>Number</th>
+          <th>Type</th>
           <th>Status</th>
           <th>Date</th>
           <th>Customer</th>
@@ -92,6 +98,13 @@
         <tr>
           <td>{{ s.invoice_no }}</td>
           <td>
+            {% if s.source == 'pos' %}
+              <span class="badge text-bg-info">POS</span>
+            {% else %}
+              <span class="badge text-bg-success">Invoice</span>
+            {% endif %}
+          </td>
+          <td>
             {% if s.sale_status == "Confirmed" %}
               <span class="badge text-bg-success">Confirmed</span>
             {% elif s.sale_status == "Draft" %}
@@ -104,8 +117,20 @@
           <td>{{ s.customer_name }}</td>
           <td>{{ s.generated_by or '—' }}</td>
           <td class="text-end">₹ {{ "%.2f"|format(s.total_amount) }}</td>
-          <td class="text-end">{{ s.discount|int }}%</td>
+          <td class="text-end">
+            {% if s.source == 'pos' %}
+              ₹ {{ "%.2f"|format(s.discount_amount or 0) }}
+            {% else %}
+              {{ s.discount|int }}%
+            {% endif %}
+          </td>
           <td class="text-end table-actions">
+            {% if s.source == 'pos' %}
+            <a href="{{ url_for('sales.pos_sale_view', pos_id=s.id) }}" class="btn btn-sm btn-outline-secondary" title="View"><i class="bi bi-eye"></i></a>
+            {% if s.sale_status != "Cancelled" and can('delete') %}
+            {{ post_button(url_for('sales.cancel_pos_sale', pos_id=s.id), 'Cancel this POS bill and restore stock?', 'Cancel', 'btn btn-sm btn-outline-danger', icon='bi-x-circle') }}
+            {% endif %}
+            {% else %}
             <a href="/sales/view/{{ s.id }}" class="btn btn-sm btn-outline-secondary" title="View"><i class="bi bi-eye"></i></a>
             {% if s.sale_status != "Cancelled" %}
             {% if can('edit', 'sales') %}
@@ -115,11 +140,12 @@
             {{ post_button(url_for('sales.cancel_sale', sale_id=s.id), 'Cancel this invoice and reverse stock?', 'Cancel', 'btn btn-sm btn-outline-danger', icon='bi-x-circle') }}
             {% endif %}
             {% endif %}
+            {% endif %}
           </td>
         </tr>
         {% else %}
         <tr>
-          <td colspan="8">
+          <td colspan="9">
             <div class="empty-state">
               <div>No sales found.</div>
               {% if can('create', 'sales') %}

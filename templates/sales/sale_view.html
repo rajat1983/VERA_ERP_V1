@@ -110,7 +110,7 @@
 <div class="invoice-page">
   <div class="d-flex justify-content-end gap-2 mb-3 no-print">
     <button type="button" class="btn btn-success" onclick="window.print()" aria-label="Print invoice">Print Invoice</button>
-    {% if sale.sale_status != 'Cancelled' and can('edit', 'sales') %}
+    {% if sale.source != 'pos' and sale.sale_status != 'Cancelled' and can('edit', 'sales') %}
     <a href="/sales/{{ sale.id }}/edit" class="btn btn-outline-primary">Edit</a>
     {% endif %}
     <a href="/sales" class="btn btn-secondary">Back</a>
@@ -161,12 +161,12 @@
 
   <div class="card shadow-sm mt-3 mb-3 invoice-meta">
     <div class="card-header bg-dark text-white">
-      <strong>Sales Invoice</strong>
+      <strong>{% if sale.source == 'pos' %}POS Bill{% else %}Sales Invoice{% endif %}</strong>
     </div>
     <div class="card-body">
       <div class="row text-center g-0">
         <div class="col">
-          <small class="text-muted">Invoice No</small>
+          <small class="text-muted">{% if sale.source == 'pos' %}Bill No{% else %}Invoice No{% endif %}</small>
           <h5 class="mb-0">{{ sale.invoice_no }}</h5>
         </div>
         <div class="col">

@@ -5,7 +5,7 @@ import re
 from utils.audit import write_audit
 from utils.expiry import parse_date
 from utils.product_validate import page_window, parse_page
-from models import sales_model, product_model, customer_model, company_model, user_model
+from models import sales_model, product_model, customer_model, company_model, user_model, pos_model
 import traceback
 from num2words import num2words
 
@@ -285,34 +285,52 @@ def add_sale():
 
     return _render_add_sale(today, _empty_sale_form(today))
 
-@sales_bp.route("/sales/view/<int:sale_id>", methods=["GET"])
-def sale_view(sale_id):
-    company = company_model.get_company()
-    sale, items = sales_model.get_sale_by_id(sale_id)
-    if not sale:
-        abort(404)
-
+def _render_sale_document(sale, items):
     sale["amount_in_words"] = (
-    num2words(
-        sale["total_amount"],
-        lang="en_IN"
-    ).title()
-    + " Only"
-)
-
+        num2words(sale["total_amount"], lang="en_IN").title() + " Only"
+    )
     gst_amount = float(sale.get("gst_amount") or 0)
     if not gst_amount:
         gst_amount = 0
         for item in items:
             gst_amount += float(item.get("line_total") or 0) * float(item.get("tax_rate") or 0) / 100.0
     sale["gst_amount"] = gst_amount
-
     return render_template(
         "sales/sale_view.html",
         sale=sale,
         items=items,
-        company=company
+        company=company_model.get_company(),
     )
+
+
+@sales_bp.route("/sales/view/<int:sale_id>", methods=["GET"])
+def sale_view(sale_id):
+    sale, items = sales_model.get_sale_by_id(sale_id)
+    if not sale:
+        abort(404)
+    sale["source"] = "invoice"
+    return _render_sale_document(sale, items)
+
+
+@sales_bp.route("/sales/pos/<int:pos_id>", methods=["GET"])
+def pos_sale_view(pos_id):
+    sale, items = pos_model.get_pos_sale_by_id(pos_id)
+    if not sale:
+        abort(404)
+    return _render_sale_document(sale, items)
+
+
+@sales_bp.route("/sales/pos/<int:pos_id>/cancel", methods=["POST"])
+def cancel_pos_sale(pos_id):
+    try:
+        pos_model.cancel_pos_sale(pos_id)
+        write_audit("CANCEL", "pos", "sale", pos_id, critical=True)
+        flash("POS bill cancelled successfully.", "warning")
+    except ValueError as ex:
+        flash(str(ex), "warning")
+    except Exception:
+        flash("Could not cancel this POS bill.", "danger")
+    return redirect(url_for("sales.list_sales"))
 
 # @sales_bp.route("/sales/delete/<int:sale_id>")
 # def delete_sale(sale_id):

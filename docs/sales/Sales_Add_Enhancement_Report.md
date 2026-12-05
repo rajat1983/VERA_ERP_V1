@@ -20,6 +20,7 @@
 | S8 | Medium | Shared `parse_qty()` silently quantized more than 3 decimal places (`1.2345` → `1.235`). |
 | S9 | Medium | Backend allowed `price = 0`; add-sale JS treated `price <= 0` as incomplete, so free/promotional lines could not be confirmed in the browser. |
 | S10 | Medium | `_parse_sale_qty` called `quantize()` before the `QTY_MAX` check, so extreme Decimals could raise unhandled `InvalidOperation`. |
+| S11 | High | `sale_create.html` looped `{% for item in form.items %}`. Jinja binds that to `dict.items`, so GET `/sales/add` raised `TypeError: 'builtin_function_or_method' object is not iterable`. |
 
 ## Pricing and discount policy (decision required)
 
@@ -66,6 +67,7 @@ New invoices copy name, description, HSN, unit, and tax rate inside the same tra
 - **Sales quantity** uses a sales-only parser (`_parse_sale_qty`): finite and non-negative; `QTY_MAX` is checked **before** `quantize()`; scale is inspected via `normalize().as_tuple().exponent` so `1.2345` is rejected without rounding; `1` / `1.2` / `1.25` / `1.234` are kept. Extreme exponents (`1e50`, `1e999999`) become `ValueError`, not `InvalidOperation`. Shared `parse_qty()` is unchanged.
 - Zero selling price is allowed on the server and in `sales.js` (`price < 0` is rejected). Discount and GST formulas are unchanged (a zero line contributes zero GST and zero discount base).
 - Failed `/sales/add` re-renders customer, date, lines, qty, price, discount, and remarks. Qty inputs use `step="0.001"`. Confirm Save sets `dataset.busy` and disables submit.
+- Line rows iterate `form['items']` so Jinja does not bind `dict.items`.
 
 ## Files changed
 
@@ -73,7 +75,7 @@ New invoices copy name, description, HSN, unit, and tax rate inside the same tra
 - `controllers/sales_controller.py` — form preservation; no traceback dump to the user.
 - `utils/ownership.py` — optional `require_active` on product and customer (default off for purchases/POS).
 - `utils/schema.py` — `ensure_sale_item_snapshots`, `ensure_customer_columns`, `sales.remarks`.
-- `templates/sales/sale_create.html` — posted values, fractional qty, `id="saleForm"`.
+- `templates/sales/sale_create.html` — posted values, fractional qty, `id="saleForm"`; `form['items']` (not `form.items`).
 - `static/js/sales.js` — duplicate-submit guard; allow zero price; reject qty with more than 3 dp.
 - `tests/test_sales.py` — dedicated regression suite.
 - `docs/sales/Sales_Add_Enhancement_Report.md` — this report.
@@ -90,7 +92,7 @@ export DB_HOST=127.0.0.1 DB_PORT=61064 DB_USER=db DB_PASSWORD=db DB_NAME=db
 
 **Results (5 December 2026, DDEV MariaDB `db` on `127.0.0.1:61064`):**
 
-- `tests/test_sales.py` — **18 passed**
-- Combined sales + totals + POS + purchases — **44 passed**
+- `tests/test_sales.py` — **19 passed**
+- Combined sales + totals + POS + purchases — **45 passed**
 
 Coverage in `test_sales.py` includes active/inactive/missing/cross-tenant products and customers; invalid dates and malformed IDs; duplicate IDs including alternate numeric forms; qty with 1–3 dp and rejection of 4+ dp; values above `QTY_MAX` and extreme Decimal exponents (`1e50`, `1e999999`); zero-priced lines and negative prices; JS/HTML consistency for zero price and qty scale; NaN/Infinity/negative/excessive values; staff price override and discount (current policy); snapshot vs master-data change; legacy COALESCE fallback; insufficient stock rollback and movement/on-hand reconciliation; Quick Add validation/CSRF/tenant isolation; form preservation after a failed submit.
