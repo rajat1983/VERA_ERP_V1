@@ -9,6 +9,7 @@ from controllers import purchase_controller as pc
 from db import get_db_connection
 from models import product_model, purchase_model, tenant_model, vendor_model
 from models.purchase_cancel import cancel_purchase
+from utils.ownership import bump_stock, record_movement
 from utils.product_validate import parse_page
 from utils.schema import ensure_purchase_invoice_uniques, ensure_schema
 from utils.test_db import assert_test_database
@@ -499,5 +500,124 @@ def test_edit_keeps_submitted_lines_on_failure(shops):
         assert float(items[0]["price"]) == 8
         assert float(purchase["subtotal"]) == 8
         assert _stock(pid) == Decimal("9")
+    finally:
+        ctx.pop()
+
+
+def _consume(product_id, qty):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        bump_stock(cur, product_id, -qty)
+        record_movement(cur, product_id, "sale", -qty, product_id, "sale", "test consume")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _ledger(product_id):
+    conn = _conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT COALESCE(SUM(quantity), 0) AS q
+        FROM stock_movements
+        WHERE tenant_id=%s AND product_id=%s
+        """,
+        (g.tenant_id, product_id),
+    )
+    total = Decimal(str(cur.fetchone()["q"]))
+    cur.close()
+    conn.close()
+    return total
+
+
+def _purchase_lines(pid, *qtys):
+    return [{"product_id": pid, "qty": qty, "price": 10, "tax_rate": 0} for qty in qtys]
+
+
+def test_edit_uses_net_stock_after_partial_consumption(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _vendor("N" + stamp)
+        pid = product_model.add_product(_payload("N%s" % stamp, stock_qty=0, tax_rate=0))
+        purchase_id = purchase_model.create_purchase(
+            None, vid, "INV-N-%s" % stamp, "2026-08-01",
+            _purchase_lines(pid, 10),
+        )
+        assert _stock(pid) == Decimal("10")
+        _consume(pid, 8)
+        assert _stock(pid) == Decimal("2")
+
+        purchase_model.update_purchase(
+            purchase_id, vid, "INV-N-%s" % stamp, "2026-08-01",
+            _purchase_lines(pid, 10),
+        )
+        assert _stock(pid) == Decimal("2")
+        assert float(purchase_model.get_purchase_by_id(purchase_id)[1][0]["quantity"]) == 10
+        assert _ledger(pid) == _stock(pid)
+
+        purchase_model.update_purchase(
+            purchase_id, vid, "INV-N-%s" % stamp, "2026-08-01",
+            _purchase_lines(pid, 12),
+        )
+        assert _stock(pid) == Decimal("4")
+        assert _ledger(pid) == _stock(pid)
+
+        purchase_model.update_purchase(
+            purchase_id, vid, "INV-N-%s" % stamp, "2026-08-01",
+            _purchase_lines(pid, 9),
+        )
+        assert _stock(pid) == Decimal("1")
+        assert _ledger(pid) == _stock(pid)
+
+        before_items = purchase_model.get_purchase_by_id(purchase_id)[1]
+        moves_before = _moves(purchase_id)
+        with pytest.raises(ValueError, match="stock"):
+            purchase_model.update_purchase(
+                purchase_id, vid, "INV-N-%s" % stamp, "2026-08-01",
+                _purchase_lines(pid, 7),
+            )
+        assert _stock(pid) == Decimal("1")
+        after_items = purchase_model.get_purchase_by_id(purchase_id)[1]
+        assert float(after_items[0]["quantity"]) == float(before_items[0]["quantity"]) == 9
+        assert len(_moves(purchase_id)) == len(moves_before)
+        assert _ledger(pid) == _stock(pid)
+    finally:
+        ctx.pop()
+
+
+def test_edit_net_stock_aggregates_duplicate_product_lines(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _vendor("L" + stamp)
+        pid = product_model.add_product(_payload("L%s" % stamp, stock_qty=0, tax_rate=0))
+        purchase_id = purchase_model.create_purchase(
+            None, vid, "INV-L-%s" % stamp, "2026-08-02",
+            _purchase_lines(pid, 4, 6),
+        )
+        assert _stock(pid) == Decimal("10")
+        _consume(pid, 8)
+        purchase_model.update_purchase(
+            purchase_id, vid, "INV-L-%s" % stamp, "2026-08-02",
+            _purchase_lines(pid, 3, 7),
+        )
+        assert _stock(pid) == Decimal("2")
+        _, items = purchase_model.get_purchase_by_id(purchase_id)
+        assert sorted(float(row["quantity"]) for row in items) == [3.0, 7.0]
+        moves = _moves(purchase_id)
+        reversals = [float(row["quantity"]) for row in moves if row["movement_type"] == "purchase_edit" and float(row["quantity"]) < 0]
+        replacements = [float(row["quantity"]) for row in moves if row["movement_type"] == "purchase_edit" and float(row["quantity"]) > 0]
+        assert sorted(reversals) == [-6.0, -4.0]
+        assert sorted(replacements) == [3.0, 7.0]
+        assert _ledger(pid) == _stock(pid)
     finally:
         ctx.pop()

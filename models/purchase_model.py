@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from flask import g
 from pymysql.err import IntegrityError
 
@@ -212,6 +214,49 @@ def _sync_product_from_purchase_line(cur, item):
             tid(),
         ),
     )
+
+
+def _qty_by_product(rows, qty_key):
+    totals = {}
+    for row in rows:
+        product_id = int(row["product_id"])
+        qty = Decimal(str(row.get(qty_key) or 0))
+        totals[product_id] = totals.get(product_id, Decimal("0")) + qty
+    return totals
+
+
+def _apply_net_stock_adjustments(cur, old_items, new_items):
+    old_map = _qty_by_product(old_items, "quantity")
+    new_map = _qty_by_product(new_items, "qty")
+    for product_id in sorted(set(old_map) | set(new_map)):
+        net = new_map.get(product_id, Decimal("0")) - old_map.get(product_id, Decimal("0"))
+        if net == 0:
+            continue
+        cur.execute(
+            """
+            SELECT id, name, stock_qty
+            FROM products
+            WHERE id=%s AND tenant_id=%s
+            FOR UPDATE
+            """,
+            (product_id, tid()),
+        )
+        product = cur.fetchone()
+        if not product:
+            raise ValueError("Product not found.")
+        current = Decimal(str(product.get("stock_qty") or 0))
+        if current + net < 0:
+            raise ValueError("Cannot update stock for this product.")
+        cur.execute(
+            """
+            UPDATE products
+            SET stock_qty = stock_qty + %s
+            WHERE id=%s AND tenant_id=%s AND stock_qty + %s >= 0
+            """,
+            (net, product_id, tid(), net),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Cannot update stock for this product.")
 
 
 def _prepare_lines_and_totals(cur, items, discount):
@@ -523,8 +568,8 @@ def update_purchase(
             (purchase_id, tid()),
         )
         old_items = cur.fetchall()
+        _apply_net_stock_adjustments(cur, old_items, prepared)
         for item in old_items:
-            bump_stock(cur, item["product_id"], -item["quantity"])
             record_movement(
                 cur,
                 item["product_id"],
@@ -571,7 +616,6 @@ def update_purchase(
         for item in prepared:
             _insert_purchase_item(cur, purchase_id, item)
             _sync_product_from_purchase_line(cur, item)
-            bump_stock(cur, item["product_id"], item["qty"])
             record_movement(
                 cur,
                 item["product_id"],
