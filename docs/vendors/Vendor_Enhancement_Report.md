@@ -36,7 +36,7 @@
 | `utils/ownership.py` | `assert_purchase_vendor()` |
 | `utils/schema.py` | Vendor unique diagnostics; skip index if duplicates |
 | `templates/vendor/add.html` | Auto code message; tel phone without maxlength |
-| `templates/vendor/edit.html` | Email and all fields from `form` |
+| `templates/vendor/edit.html` | Tel phone without maxlength; `type="email"` |
 | `templates/vendor/list.html` | Search `q`, pagination links, delete permission |
 | `static/js/vendor.js` | Safe DOM; debounced search navigation |
 | `tests/test_vendors.py` | Dedicated vendor regression tests |
@@ -63,17 +63,25 @@ Purchase templates and `static/js/purchase-lookup.js` were not changed.
 
 - Phone field is `type="tel"` with `inputmode="tel"` and no `maxlength="10"`, so formatted numbers are not truncated in the browser. Server-side `normalize_phone()` / `validate_vendor_payload()` remain the source of truth.
 - GET no longer calls `generate_vendor_code()`. The page shows “Vendor code will be generated automatically on save.” The stored code is still created in `add_vendor()` with collision retry.
-- Edit and list templates were not changed.
+- List template was not changed.
+
+## Edit vendor page (`/vendors/edit/<id>`)
+
+- Phone is `type="tel"` with `inputmode="tel"` and `autocomplete="tel"`. `maxlength="10"` is removed so formatted numbers are not truncated. Server `normalize_phone()` / `validate_vendor_payload()` remain authoritative.
+- Email is `type="email"` with existing `form.email` binding and `maxlength="100"`.
+- Vendor code stays read-only. Add and list pages were not changed in this pass.
 
 ## Test results (executed)
 
-Targeted (add page + vendor module):
+Targeted (add/edit pages + vendor module):
 
 ```
 DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest \
   tests/test_vendors.py tests/test_purchase_quick_add.py \
   tests/test_product_schema_uniques.py -q
-20 passed in 4.41s
+21 passed in 5.87s
 ```
 
 Coverage for `/vendors/add`: GET does not pre-generate a code; template has no phone `maxlength="10"`; formatted phone saves 10 digits and a `VEN…` code; invalid name/phone/email/GSTIN/PIN/status re-render posted values; duplicate phone/email/GSTIN re-render the form; staff POST is 403.
+
+Coverage for `/vendors/edit/<id>`: GET keeps stored email; formatted phone updates without truncation; persisted name/email/address/status/PIN; duplicate phone/email/GSTIN rejected with submitted values preserved; invalid POST preserves all editable fields and does not overwrite; other-tenant 404; staff POST 403; vendor code unchanged. Template has `type="tel"`, no phone `maxlength="10"`, `type="email"`, and CSRF input.

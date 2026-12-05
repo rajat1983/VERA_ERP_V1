@@ -20,6 +20,7 @@ from utils.vendor_validate import validate_vendor_payload
 
 CODES = ("VNDA", "VNDB")
 GSTIN_OK = "27AAPFU0939F1ZV"
+GSTIN_B = "29GGGGG1313R1Z6"
 _app = Flask(__name__)
 _app.secret_key = "test-vendors"
 _app.register_blueprint(vendor_bp)
@@ -799,3 +800,219 @@ def test_add_vendor_duplicates_and_staff_forbidden(shops, monkeypatch):
         assert vendor_model.get_vendor_count("Staff") == 0
     finally:
         ctx.pop()
+
+
+def test_edit_vendor_update_formatted_phone_duplicates_and_isolation(shops, monkeypatch):
+    from controllers import vendor_controller as vc
+
+    tenant_a, tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    phone_a = ("33" + stamp + "0000")[:10]
+    phone_b = ("34" + stamp + "0000")[:10]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        vid = _add(
+            "Edit Me",
+            phone_a,
+            email="editme%s@shop.example" % stamp,
+            gst_number=GSTIN_OK,
+            address="Old addr",
+            city="Pune",
+            state="MH",
+            pincode="411001",
+        )
+        other = _add(
+            "Other Vendor",
+            phone_b,
+            email="other%s@shop.example" % stamp,
+            gst_number=GSTIN_B,
+        )
+        code_before = vendor_model.get_vendor(vid)["vendor_code"]
+    finally:
+        ctx.pop()
+
+    html = Path("templates/vendor/edit.html").read_text(encoding="utf-8")
+    assert 'type="tel"' in html
+    assert 'inputmode="tel"' in html
+    assert 'autocomplete="tel"' in html
+    assert 'name="phone"' in html
+    assert "maxlength=\"10\"" not in html
+    assert 'type="email"' in html
+    assert "maxlength=\"100\"" in html
+    assert "csrf_input" in html or "csrf_token" in html
+
+    captured = {}
+    monkeypatch.setattr(vc, "render_template", lambda template, **kwargs: captured.update({"template": template, **kwargs}) or "ok")
+    ctx = _ctx(tenant_a["id"], "/vendors/edit/%s" % vid)
+    try:
+        vc.edit_vendor(vid)
+        assert captured["template"] == "vendor/edit.html"
+        assert captured["form"]["email"] == "editme%s@shop.example" % stamp
+        assert captured["vendor"]["vendor_code"] == code_before
+    finally:
+        ctx.pop()
+
+    formatted = "(%s) %s-%s" % (phone_a[:3], phone_a[3:6], phone_a[6:])
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/edit/%s" % vid,
+        method="POST",
+        data={
+            "name": "Edited Name",
+            "email": "edited%s@shop.example" % stamp,
+            "phone": formatted,
+            "gst_number": GSTIN_OK,
+            "address": "New addr",
+            "city": "Mumbai",
+            "state": "MH",
+            "pincode": "400001",
+            "status": "inactive",
+        },
+    )
+    try:
+        resp = vc.edit_vendor(vid)
+        assert resp.status_code == 302
+        saved = vendor_model.get_vendor(vid)
+        assert saved["name"] == "Edited Name"
+        assert saved["email"] == "edited%s@shop.example" % stamp
+        assert saved["phone"] == phone_a
+        assert saved["address"] == "New addr"
+        assert saved["city"] == "Mumbai"
+        assert saved["pincode"] == "400001"
+        assert saved["status"].lower() == "inactive"
+        assert saved["vendor_code"] == code_before
+        assert saved["gst_number"] == GSTIN_OK
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/edit/%s" % vid,
+        method="POST",
+        data={
+            "name": "Clash Phone",
+            "email": "edited%s@shop.example" % stamp,
+            "phone": phone_b,
+            "gst_number": GSTIN_OK,
+            "address": "Keep me",
+            "city": "Mumbai",
+            "state": "MH",
+            "pincode": "400001",
+            "status": "inactive",
+        },
+    )
+    try:
+        captured.clear()
+        vc.edit_vendor(vid)
+        assert captured["form"]["name"] == "Clash Phone"
+        assert captured["form"]["phone"] == phone_b
+        assert captured["form"]["address"] == "Keep me"
+        assert vendor_model.get_vendor(vid)["phone"] == phone_a
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/edit/%s" % vid,
+        method="POST",
+        data={
+            "name": "Clash Email",
+            "email": "other%s@shop.example" % stamp,
+            "phone": phone_a,
+            "gst_number": GSTIN_OK,
+            "address": "Keep me",
+            "status": "inactive",
+        },
+    )
+    try:
+        captured.clear()
+        vc.edit_vendor(vid)
+        assert captured["form"]["email"] == "other%s@shop.example" % stamp
+        assert captured["form"]["name"] == "Clash Email"
+        assert vendor_model.get_vendor(vid)["email"] == "edited%s@shop.example" % stamp
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/edit/%s" % vid,
+        method="POST",
+        data={
+            "name": "Clash GST",
+            "email": "edited%s@shop.example" % stamp,
+            "phone": phone_a,
+            "gst_number": GSTIN_B,
+            "address": "Keep me",
+            "status": "inactive",
+        },
+    )
+    try:
+        captured.clear()
+        vc.edit_vendor(vid)
+        assert captured["form"]["gst_number"] == GSTIN_B
+        assert captured["form"]["address"] == "Keep me"
+        assert vendor_model.get_vendor(vid)["gst_number"] == GSTIN_OK
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/edit/%s" % vid,
+        method="POST",
+        data={
+            "name": "Bad Submit",
+            "email": "not-an-email",
+            "phone": "12ab",
+            "gst_number": "ABCDEFGHIJKLMNO",
+            "address": "Still here",
+            "city": "Nashik",
+            "state": "MH",
+            "pincode": "12",
+            "status": "pending",
+        },
+    )
+    try:
+        captured.clear()
+        vc.edit_vendor(vid)
+        form = captured["form"]
+        assert form["name"] == "Bad Submit"
+        assert form["email"] == "not-an-email"
+        assert form["phone"] == "12ab"
+        assert form["gst_number"] == "ABCDEFGHIJKLMNO"
+        assert form["address"] == "Still here"
+        assert form["city"] == "Nashik"
+        assert form["pincode"] == "12"
+        assert form["status"] == "pending"
+        still = vendor_model.get_vendor(vid)
+        assert still["name"] == "Edited Name"
+        assert still["vendor_code"] == code_before
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_b["id"], "/vendors/edit/%s" % vid, method="POST", data={"name": "X", "phone": phone_a})
+    try:
+        with pytest.raises(NotFound):
+            vc.edit_vendor(vid)
+    finally:
+        ctx.pop()
+
+    monkeypatch.setattr(vc, "can", lambda action, module="*": False)
+    ctx = _ctx(
+        tenant_a["id"],
+        "/vendors/edit/%s" % vid,
+        method="POST",
+        data={
+            "name": "No Perms",
+            "email": "edited%s@shop.example" % stamp,
+            "phone": phone_a,
+            "status": "active",
+        },
+    )
+    session["role"] = "staff"
+    try:
+        with pytest.raises(Forbidden):
+            vc.edit_vendor(vid)
+        assert vendor_model.get_vendor(vid)["name"] == "Edited Name"
+    finally:
+        ctx.pop()
+
