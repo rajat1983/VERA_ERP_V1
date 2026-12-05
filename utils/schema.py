@@ -382,18 +382,21 @@ def ensure_schema():
         conn.close()
 
 
-def _ensure_product_categories(cur):
-    if not _has_table(cur, "product_categories"):
+def _seed_product_categories_from_products(cur):
+    if not _has_table(cur, "products") or not _has_table(cur, "product_categories"):
+        return
+    if _has_column(cur, "product_categories", "tenant_id") and _has_column(cur, "products", "tenant_id"):
         cur.execute(
             """
-            CREATE TABLE product_categories (
-                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                name VARCHAR(80) NOT NULL UNIQUE,
-                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP
-            )
+            INSERT IGNORE INTO product_categories (tenant_id, name)
+            SELECT DISTINCT p.tenant_id, TRIM(p.category)
+            FROM products p
+            WHERE p.category IS NOT NULL AND TRIM(p.category) <> ''
+              AND p.tenant_id IS NOT NULL AND p.tenant_id <> 0
             """
         )
-    if _has_table(cur, "products"):
+        return
+    if not _has_column(cur, "product_categories", "tenant_id"):
         cur.execute(
             """
             INSERT IGNORE INTO product_categories (name)
@@ -402,6 +405,23 @@ def _ensure_product_categories(cur):
             WHERE category IS NOT NULL AND TRIM(category) <> ''
             """
         )
+
+
+def _ensure_product_categories(cur):
+    if not _has_table(cur, "product_categories"):
+        cur.execute(
+            """
+            CREATE TABLE product_categories (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                name VARCHAR(80) NOT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_product_categories_tenant_name (tenant_id, name),
+                KEY idx_product_categories_tenant (tenant_id)
+            )
+            """
+        )
+    _seed_product_categories_from_products(cur)
 
 
 def _ensure_pos(cur):
@@ -776,22 +796,6 @@ def _ensure_tenants(cur):
                     _drop_index(cur, "users", idx["INDEX_NAME"])
         _ensure_unique(cur, "users", "uq_users_tenant_username", ("tenant_id", "username"))
 
-    if _has_table(cur, "product_categories"):
-        for idx in _indexes_on_column(cur, "product_categories", "name"):
-            if idx["NON_UNIQUE"] == 0 and idx["INDEX_NAME"] != "uq_product_categories_tenant_name":
-                cur.execute(
-                    """
-                    SELECT COUNT(DISTINCT COLUMN_NAME) AS c FROM information_schema.STATISTICS
-                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME='product_categories' AND INDEX_NAME=%s
-                    """,
-                    (idx["INDEX_NAME"],),
-                )
-                if cur.fetchone()["c"] == 1:
-                    _drop_index(cur, "product_categories", idx["INDEX_NAME"])
-        _ensure_unique(
-            cur, "product_categories", "uq_product_categories_tenant_name", ("tenant_id", "name")
-        )
-
     if _has_table(cur, "products"):
         _drop_single_column_uniques(cur, "products", "sku", {"uq_products_tenant_sku"})
         if _has_column(cur, "products", "barcode"):
@@ -918,6 +922,66 @@ def vendor_contact_unique_status(cur):
     return report
 
 
+def _log_lookup_duplicates(table, index_name, columns, groups):
+    field = columns[-1] if columns else "name"
+    for group in groups:
+        _log.warning(
+            "Skipping unique index %s on %s: tenant_id=%s %s=%s count=%s. "
+            "Resolve duplicates manually, then re-run schema ensure. "
+            "Existing rows were not deleted or merged.",
+            index_name,
+            table,
+            group.get("tenant_id"),
+            field,
+            group.get(field),
+            group.get("n"),
+        )
+
+
+def ensure_product_category_uniques(cur):
+    """Create tenant-scoped category uniqueness; never drop global UNIQUE(name) first.
+
+    Duplicate (tenant_id, name) groups are reported and left untouched.
+    """
+    report = {
+        "index_name": "uq_product_categories_tenant_name",
+        "index_present": False,
+        "status": "missing",
+        "duplicates": [],
+    }
+    if not _has_table(cur, "product_categories"):
+        return report
+    if not _has_column(cur, "product_categories", "tenant_id"):
+        report["status"] = "waiting_for_tenant_id"
+        return report
+    report["duplicates"] = _duplicate_group_rows(
+        cur, "product_categories", ("tenant_id", "name")
+    )
+    created = _ensure_unique_if_clean(
+        cur,
+        "product_categories",
+        "uq_product_categories_tenant_name",
+        ("tenant_id", "name"),
+        on_duplicates=_log_lookup_duplicates,
+    )
+    present = _index_exists(cur, "product_categories", "uq_product_categories_tenant_name")
+    report["index_present"] = bool(present)
+    if present:
+        report["status"] = "present"
+        _drop_single_column_uniques(
+            cur,
+            "product_categories",
+            "name",
+            {"uq_product_categories_tenant_name"},
+        )
+        _seed_product_categories_from_products(cur)
+    elif report["duplicates"]:
+        report["status"] = "blocked_by_duplicates"
+    elif not created:
+        report["status"] = "missing"
+    return report
+
+
 def vendor_contact_uniques_ready(cur):
     rows = vendor_contact_unique_status(cur)
     return bool(rows) and all(row["index_present"] for row in rows)
@@ -1023,6 +1087,7 @@ def _ensure_safe_tenant_uniques(cur):
             ("tenant_id", "user_id", "business_date"),
         ):
             _drop_index(cur, "pos_sessions", "uq_pos_session_user_day")
+    ensure_product_category_uniques(cur)
 
 
 def _ensure_product_lookups(cur):

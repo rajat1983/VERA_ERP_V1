@@ -416,22 +416,10 @@ def masters_add(kind):
     name = (request.form.get("name") or "").strip()
     try:
         if kind == "units":
-            existing = [
-                row for row in product_model.search_units(name)
-                if (row.get("name") or "").lower() == name.lower()
-            ]
-            if existing:
-                raise ValueError("This unit already exists.")
             product_model.add_unit(name)
         elif kind == "categories":
             product_model.add_category(name)
         elif kind == "types":
-            existing = [
-                row for row in product_model.search_types(name)
-                if (row.get("name") or "").lower() == name.lower()
-            ]
-            if existing:
-                raise ValueError("This product type already exists.")
             product_model.add_type(name)
         elif kind == "brands":
             product_model.add_brand(name)

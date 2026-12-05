@@ -13,6 +13,26 @@ from utils.tenant import current_tenant_id
 def _tid(explicit=None):
     return current_tenant_id()
 
+
+MASTER_NAME_MAX = 80
+SYSTEM_PRODUCT_TYPE_CODES = frozenset(("finished_goods", "raw_material", "service"))
+
+
+def _clean_master_name(value, label, required_message=None):
+    name = (value or "").strip()
+    if not name:
+        raise ValueError(required_message or ("%s name is required." % label))
+    if len(name) > MASTER_NAME_MAX:
+        raise ValueError("%s name cannot exceed %s characters." % (label, MASTER_NAME_MAX))
+    return name
+
+
+def _raise_if_integrity(exc, message):
+    if isinstance(exc, IntegrityError):
+        raise ValueError(message) from exc
+    raise exc
+
+
 UNITS = (
     ("pcs", "Pieces"),
     ("pack", "Pack"),
@@ -731,20 +751,22 @@ def category_exists(name, exclude_id=None, tenant_id=None):
 
 
 def add_category(name, tenant_id=None):
-    name = (name or "").strip()
-    if not name:
-        raise ValueError("Category name is required.")
+    name = _clean_master_name(name, "Category")
     tid = _tid(tenant_id)
     if category_exists(name, tenant_id=tid):
         raise ValueError("This category already exists.")
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute("INSERT INTO product_categories (tenant_id, name) VALUES (%s, %s)", (tid, name))
-    conn.commit()
-    category_id = cur.lastrowid
-    cur.close()
-    conn.close()
-    return {"id": category_id, "name": name}
+    try:
+        cur.execute("INSERT INTO product_categories (tenant_id, name) VALUES (%s, %s)", (tid, name))
+        conn.commit()
+        return {"id": cur.lastrowid, "name": name}
+    except Exception as exc:
+        conn.rollback()
+        _raise_if_integrity(exc, "This category already exists.")
+    finally:
+        cur.close()
+        conn.close()
 
 
 def _slug(name):
@@ -783,9 +805,7 @@ def search_units(q=""):
 
 
 def add_unit(name):
-    name = (name or "").strip()
-    if not name:
-        raise ValueError("Unit name is required.")
+    name = _clean_master_name(name, "Unit")
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -793,18 +813,17 @@ def add_unit(name):
             "SELECT id, name FROM product_units WHERE tenant_id=%s AND LOWER(name)=LOWER(%s) LIMIT 1",
             (_tid(), name),
         )
-        row = cur.fetchone()
-        if row:
-            return row
+        if cur.fetchone():
+            raise ValueError("This unit already exists.")
         cur.execute(
             "INSERT INTO product_units (tenant_id, name) VALUES (%s, %s)",
             (_tid(), name),
         )
         conn.commit()
         return {"id": cur.lastrowid, "name": name}
-    except Exception:
+    except Exception as exc:
         conn.rollback()
-        raise
+        _raise_if_integrity(exc, "This unit already exists.")
     finally:
         cur.close()
         conn.close()
@@ -814,7 +833,37 @@ def ensure_unit(name):
     name = (name or "").strip()
     if not name:
         return None
-    return add_unit(name)["name"]
+    name = _clean_master_name(name, "Unit")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT id, name FROM product_units WHERE tenant_id=%s AND LOWER(name)=LOWER(%s) LIMIT 1",
+            (_tid(), name),
+        )
+        row = cur.fetchone()
+        if row:
+            return row["name"]
+        cur.execute(
+            "INSERT INTO product_units (tenant_id, name) VALUES (%s, %s)",
+            (_tid(), name),
+        )
+        conn.commit()
+        return name
+    except Exception as exc:
+        conn.rollback()
+        if isinstance(exc, IntegrityError):
+            cur.execute(
+                "SELECT name FROM product_units WHERE tenant_id=%s AND LOWER(name)=LOWER(%s) LIMIT 1",
+                (_tid(), name),
+            )
+            row = cur.fetchone()
+            if row:
+                return row["name"]
+        _raise_if_integrity(exc, "This unit already exists.")
+    finally:
+        cur.close()
+        conn.close()
 
 
 def search_types(q=""):
@@ -868,9 +917,7 @@ def type_display_name(code):
 
 
 def add_type(name):
-    name = (name or "").strip()
-    if not name:
-        raise ValueError("Product type is required.")
+    name = _clean_master_name(name, "Product type", required_message="Product type is required.")
     code = _slug(name)
     conn = get_db_connection()
     cur = conn.cursor()
@@ -883,9 +930,8 @@ def add_type(name):
             """,
             (_tid(), name, code),
         )
-        row = cur.fetchone()
-        if row:
-            return row
+        if cur.fetchone():
+            raise ValueError("This product type already exists.")
         suffix = 2
         unique_code = code
         while True:
@@ -903,9 +949,9 @@ def add_type(name):
         )
         conn.commit()
         return {"id": cur.lastrowid, "name": name, "code": unique_code}
-    except Exception:
+    except Exception as exc:
         conn.rollback()
-        raise
+        _raise_if_integrity(exc, "This product type already exists.")
     finally:
         cur.close()
         conn.close()
@@ -932,17 +978,43 @@ def resolve_product_type(value):
     finally:
         cur.close()
         conn.close()
-    return add_type(value)["code"]
+    try:
+        return add_type(value)["code"]
+    except ValueError:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT code FROM product_types
+                WHERE tenant_id=%s AND (code=%s OR LOWER(name)=LOWER(%s))
+                LIMIT 1
+                """,
+                (_tid(), value, value),
+            )
+            row = cur.fetchone()
+            if row:
+                return row["code"]
+        finally:
+            cur.close()
+            conn.close()
+        raise
 
 
 def ensure_category(name, tenant_id=None):
     name = (name or "").strip()
     if not name:
         return None
+    name = _clean_master_name(name, "Category")
     tid = _tid(tenant_id)
     if category_exists(name, tenant_id=tid):
         return name
-    add_category(name, tenant_id=tid)
+    try:
+        add_category(name, tenant_id=tid)
+    except ValueError:
+        if category_exists(name, tenant_id=tid):
+            return name
+        raise
     return name
 
 
@@ -981,9 +1053,7 @@ def get_category(category_id):
 
 
 def update_category(category_id, name):
-    name = (name or "").strip()
-    if not name:
-        raise ValueError("Category name is required.")
+    name = _clean_master_name(name, "Category")
     row = get_category(category_id)
     if not row:
         raise ValueError("Category not found.")
@@ -996,14 +1066,16 @@ def update_category(category_id, name):
             "UPDATE product_categories SET name=%s WHERE id=%s AND tenant_id=%s",
             (name, category_id, _tid()),
         )
+        if cur.rowcount == 0:
+            raise ValueError("Category not found.")
         cur.execute(
             "UPDATE products SET category=%s WHERE tenant_id=%s AND category=%s",
             (name, _tid(), row["name"]),
         )
         conn.commit()
-    except Exception:
+    except Exception as exc:
         conn.rollback()
-        raise
+        _raise_if_integrity(exc, "This category already exists.")
     finally:
         cur.close()
         conn.close()
@@ -1071,9 +1143,7 @@ def get_unit(unit_id):
 
 
 def update_unit(unit_id, name):
-    name = (name or "").strip()
-    if not name:
-        raise ValueError("Unit name is required.")
+    name = _clean_master_name(name, "Unit")
     row = get_unit(unit_id)
     if not row:
         raise ValueError("Unit not found.")
@@ -1090,14 +1160,16 @@ def update_unit(unit_id, name):
             "UPDATE product_units SET name=%s WHERE id=%s AND tenant_id=%s",
             (name, unit_id, _tid()),
         )
+        if cur.rowcount == 0:
+            raise ValueError("Unit not found.")
         cur.execute(
             "UPDATE products SET unit=%s WHERE tenant_id=%s AND unit=%s",
             (name, _tid(), row["name"]),
         )
         conn.commit()
-    except Exception:
+    except Exception as exc:
         conn.rollback()
-        raise
+        _raise_if_integrity(exc, "This unit already exists.")
     finally:
         cur.close()
         conn.close()
@@ -1165,9 +1237,7 @@ def get_type(type_id):
 
 
 def update_type(type_id, name):
-    name = (name or "").strip()
-    if not name:
-        raise ValueError("Product type is required.")
+    name = _clean_master_name(name, "Product type", required_message="Product type is required.")
     row = get_type(type_id)
     if not row:
         raise ValueError("Product type not found.")
@@ -1184,10 +1254,12 @@ def update_type(type_id, name):
             "UPDATE product_types SET name=%s WHERE id=%s AND tenant_id=%s",
             (name, type_id, _tid()),
         )
+        if cur.rowcount == 0:
+            raise ValueError("Product type not found.")
         conn.commit()
-    except Exception:
+    except Exception as exc:
         conn.rollback()
-        raise
+        _raise_if_integrity(exc, "This product type already exists.")
     finally:
         cur.close()
         conn.close()
@@ -1198,6 +1270,9 @@ def delete_type(type_id):
     row = get_type(type_id)
     if not row:
         raise ValueError("Product type not found.")
+    code = (row.get("code") or "").strip().lower()
+    if code in SYSTEM_PRODUCT_TYPE_CODES:
+        raise ValueError("This product type is required and cannot be deleted.")
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -1211,6 +1286,8 @@ def delete_type(type_id):
             "DELETE FROM product_types WHERE id=%s AND tenant_id=%s",
             (type_id, _tid()),
         )
+        if cur.rowcount == 0:
+            raise ValueError("Product type not found.")
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1304,9 +1381,7 @@ def brand_exists(name, exclude_id=None):
 
 
 def add_brand(name):
-    name = (name or "").strip()
-    if not name:
-        raise ValueError("Brand name is required.")
+    name = _clean_master_name(name, "Brand")
     if brand_exists(name):
         raise ValueError("This brand already exists.")
     conn = get_db_connection()
@@ -1318,9 +1393,9 @@ def add_brand(name):
         )
         conn.commit()
         return {"id": cur.lastrowid, "name": name}
-    except Exception:
+    except Exception as exc:
         conn.rollback()
-        raise
+        _raise_if_integrity(exc, "This brand already exists.")
     finally:
         cur.close()
         conn.close()
@@ -1330,16 +1405,20 @@ def ensure_brand(name):
     name = (name or "").strip()
     if not name:
         return None
+    name = _clean_master_name(name, "Brand")
     if brand_exists(name):
         return name
-    add_brand(name)
+    try:
+        add_brand(name)
+    except ValueError:
+        if brand_exists(name):
+            return name
+        raise
     return name
 
 
 def update_brand(brand_id, name):
-    name = (name or "").strip()
-    if not name:
-        raise ValueError("Brand name is required.")
+    name = _clean_master_name(name, "Brand")
     row = get_brand(brand_id)
     if not row:
         raise ValueError("Brand not found.")
@@ -1352,14 +1431,16 @@ def update_brand(brand_id, name):
             "UPDATE product_brands SET name=%s WHERE id=%s AND tenant_id=%s",
             (name, brand_id, _tid()),
         )
+        if cur.rowcount == 0:
+            raise ValueError("Brand not found.")
         cur.execute(
             "UPDATE products SET brand=%s WHERE tenant_id=%s AND brand=%s",
             (name, _tid(), row["name"]),
         )
         conn.commit()
-    except Exception:
+    except Exception as exc:
         conn.rollback()
-        raise
+        _raise_if_integrity(exc, "This brand already exists.")
     finally:
         cur.close()
         conn.close()

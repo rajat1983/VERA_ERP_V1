@@ -60,7 +60,7 @@
                 {% if can('delete', 'product') %}
                 <form method="POST" action="{{ url_for('product.masters_delete', kind=kind, item_id=row.id) }}" class="d-inline" onsubmit="return confirm('Delete this {{ title|lower }}?');">
                   {{ csrf_input() }}
-                  <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete" {% if row.used_count %}disabled{% endif %}>
+                  <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete" {% if row.used_count or (extra_col and row.code in ('finished_goods', 'raw_material', 'service')) %}disabled{% endif %}>
                     <i class="bi bi-trash"></i>
                   </button>
                 </form>
