@@ -1,4 +1,5 @@
 import io
+import posixpath
 
 from decimal import Decimal
 
@@ -600,12 +601,20 @@ def _has_unsafe_return_chars(text):
 
 
 def _allowed_return_path(path):
+    if not path.startswith("/") or path.startswith("//") or _has_unsafe_return_chars(path):
+        return False
+    for segment in path.split("/"):
+        if segment in (".", ".."):
+            return False
     stripped = path.rstrip("/") or "/"
+    normalized = posixpath.normpath(path)
+    if normalized != stripped:
+        return False
     if stripped == "/products":
         return True
     if stripped == "/stock-movements":
         return True
-    if stripped == "/stock" or path.startswith("/stock/"):
+    if stripped == "/stock" or stripped.startswith("/stock/"):
         return True
     return False
 
