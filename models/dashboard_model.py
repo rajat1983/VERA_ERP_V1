@@ -38,6 +38,7 @@ class DashboardQueries:
             SELECT IFNULL(SUM(total_amount), 0) AS total, COUNT(*) AS cnt
             FROM pos_sales
             WHERE tenant_id=%s
+              AND IFNULL(sale_status, 'Confirmed') <> 'Cancelled'
               AND DATE(sale_date) >= %s AND DATE(sale_date) <= %s
         """
         purchase_sql = """
@@ -152,6 +153,7 @@ class DashboardQueries:
                 GROUP BY pos_sale_id, tenant_id
             ) totals ON totals.pos_sale_id = ps.id AND totals.tenant_id = ps.tenant_id
             WHERE ps.tenant_id=%s
+              AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
               AND DATE(ps.sale_date) >= %s AND DATE(ps.sale_date) <= %s
         """
         self._exec(sale_sql, (self.tid, self.tid, start, end))
@@ -188,11 +190,44 @@ class DashboardQueries:
                 ON ps.id = pp.pos_sale_id AND ps.tenant_id = pp.tenant_id
             WHERE pp.tenant_id=%s
               AND DATE(pp.created_at) >= %s AND DATE(pp.created_at) <= %s
+              AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
             """,
             (self.tid, start, end),
         )
         total += _f(self.cur.fetchone()["total"])
         return total
+
+    def cancelled_document_totals(self, start, end):
+        self._exec(
+            """
+            SELECT IFNULL(SUM(total_amount), 0) AS total, COUNT(*) AS cnt
+            FROM sales
+            WHERE tenant_id=%s
+              AND sale_status = 'Cancelled'
+              AND DATE(sale_date) >= %s AND DATE(sale_date) <= %s
+            """,
+            (self.tid, start, end),
+        )
+        sales = self.cur.fetchone()
+        self._exec(
+            """
+            SELECT IFNULL(SUM(total_amount), 0) AS total, COUNT(*) AS cnt
+            FROM pos_sales
+            WHERE tenant_id=%s
+              AND IFNULL(sale_status, 'Confirmed') = 'Cancelled'
+              AND DATE(sale_date) >= %s AND DATE(sale_date) <= %s
+            """,
+            (self.tid, start, end),
+        )
+        pos = self.cur.fetchone()
+        return {
+            "invoice_amount": _f(sales["total"]),
+            "invoice_count": int(sales["cnt"] or 0),
+            "pos_amount": _f(pos["total"]),
+            "pos_count": int(pos["cnt"] or 0),
+            "amount": _f(sales["total"]) + _f(pos["total"]),
+            "count": int(sales["cnt"] or 0) + int(pos["cnt"] or 0),
+        }
 
     def payment_snapshot(self):
         self._exec(
@@ -264,6 +299,7 @@ class DashboardQueries:
                        SUM(total_amount) AS pos_total
                 FROM pos_sales
                 WHERE tenant_id=%s
+                  AND IFNULL(sale_status, 'Confirmed') <> 'Cancelled'
                   AND DATE(sale_date) >= %s AND DATE(sale_date) <= %s
                 GROUP BY DATE(sale_date)
             ) combined
@@ -301,6 +337,7 @@ class DashboardQueries:
                     ON ps.id = pp.pos_sale_id AND ps.tenant_id = pp.tenant_id
                 WHERE pp.tenant_id=%s
                   AND DATE(pp.created_at) >= %s AND DATE(pp.created_at) <= %s
+                  AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
                 GROUP BY DATE(pp.created_at)
             ) x
             GROUP BY date
@@ -352,6 +389,7 @@ class DashboardQueries:
                     GROUP BY pos_sale_id, tenant_id
                 ) totals ON totals.pos_sale_id = ps.id AND totals.tenant_id = ps.tenant_id
                 WHERE psi.tenant_id=%s AND psi.item_type='product'
+                  AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
                   AND DATE(ps.sale_date) >= %s AND DATE(ps.sale_date) <= %s
             ) x
             GROUP BY id, name
@@ -427,6 +465,7 @@ class DashboardQueries:
                     CONVERT('POS' USING utf8mb4) COLLATE utf8mb4_unicode_ci
                 FROM pos_sales
                 WHERE tenant_id=%s
+                  AND IFNULL(sale_status, 'Confirmed') <> 'Cancelled'
             )
             UNION ALL
             (
@@ -577,6 +616,7 @@ class DashboardQueries:
                 LEFT JOIN customers c
                     ON c.id = ps.customer_id AND c.tenant_id = ps.tenant_id
                 WHERE pp.tenant_id=%s
+                  AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
             ) x
             ORDER BY payment_date DESC, sort_id DESC
             LIMIT %s

@@ -24,6 +24,10 @@ def _empty_payload(scope, error=None):
             "profit_estimated_lines": 0,
             "profit_captured_lines": 0,
             "collections": 0.0,
+            "cancelled_sales_amount": 0.0,
+            "cancelled_sales_count": 0,
+            "cancelled_invoice_amount": 0.0,
+            "cancelled_pos_amount": 0.0,
             "products": 0,
             "customers": 0,
             "vendors": 0,
@@ -33,6 +37,7 @@ def _empty_payload(scope, error=None):
             "purchase_delta": zero_delta,
             "profit_delta": zero_delta,
             "collections_delta": zero_delta,
+            "cancelled_sales_delta": zero_delta,
         },
         "payments": {
             "outstanding_amount": 0.0,
@@ -96,6 +101,8 @@ class DashboardService:
             prev_profit = q.gross_profit(prev_start, prev_end)
             collections = q.collections(start, end)
             prev_collections = q.collections(prev_start, prev_end)
+            cancelled = q.cancelled_document_totals(start, end)
+            prev_cancelled = q.cancelled_document_totals(prev_start, prev_end)
             pay = q.payment_snapshot()
             top_products = q.top_products(start, end)
             top_customers = q.top_customers(start, end)
@@ -116,6 +123,10 @@ class DashboardService:
                 "profit_estimated_lines": profit["estimated_lines"],
                 "profit_captured_lines": profit["captured_lines"],
                 "collections": collections,
+                "cancelled_sales_amount": cancelled["amount"],
+                "cancelled_sales_count": cancelled["count"],
+                "cancelled_invoice_amount": cancelled["invoice_amount"],
+                "cancelled_pos_amount": cancelled["pos_amount"],
                 "products": snapshot["products"],
                 "customers": snapshot["customers"],
                 "vendors": snapshot["vendors"],
@@ -125,6 +136,7 @@ class DashboardService:
                 "purchase_delta": period_delta(current["purchases"], previous["purchases"]),
                 "profit_delta": period_delta(profit["amount"], prev_profit["amount"]),
                 "collections_delta": period_delta(collections, prev_collections),
+                "cancelled_sales_delta": period_delta(cancelled["amount"], prev_cancelled["amount"]),
             }
             payments = dict(pay)
             payments["collected_in_range"] = collections

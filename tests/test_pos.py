@@ -189,6 +189,27 @@ def test_product_checkout_uses_database_price_and_ignores_client(shops):
         assert line["unit_cost_origin"] == "captured"
         assert float(stock) == 8
         assert moves == 1
+        sale, items = pos_model.get_pos_sale_by_id(result["id"])
+        assert sale["invoice_no"] == result["bill_no"]
+        assert len(items) == 1
+        assert items[0]["product_name"] == "POS P%s" % stamp
+        assert float(items[0]["qty"]) == 2
+        assert float(items[0]["price"]) == 20
+        assert float(items[0]["tax_rate"]) == 5
+        assert float(items[0]["line_total"]) == 40
+        assert items[0]["unit"] == "pcs"
+        from controllers.sales_controller import _invoice_line
+
+        mapped = _invoice_line(items[0])
+        assert mapped["product_name"] == items[0]["product_name"]
+        view_src = Path("templates/sales/sale_view.html").read_text(encoding="utf-8")
+        assert "i.product_name" in view_src
+        assert "invoice-items" in view_src
+        assert "Shop Details" in view_src
+        assert "Company Details" not in view_src
+        assert "invoice-totals" in view_src
+        assert "display: table-footer-group" not in view_src
+        assert "page-break-inside: auto" in view_src
     finally:
         ctx.pop()
 
@@ -470,6 +491,33 @@ def test_concurrent_bill_numbers_and_permissions(shops, monkeypatch):
     assert "X-CSRF-Token" in js
     assert "csrf_token" in js
     assert "checkoutBusy" in js
+    assert "pdf_url" in js
+    assert "suggestedName" in js
+    assert "Print" in js
+    from utils.invoice_pdf import build_invoice_pdf, invoice_pdf_filename
+
+    assert invoice_pdf_filename("POS202600001") == "POS202600001.pdf"
+    pdf_bytes, pdf_name = build_invoice_pdf(
+        {
+            "invoice_no": "POS202600001",
+            "source": "pos",
+            "customer_name": "Walk-in",
+            "sale_date": None,
+            "generated_by": "tester",
+            "sale_status": "Confirmed",
+            "payment_status": "Paid",
+            "subtotal": 40,
+            "discount": 0,
+            "discount_amount": 0,
+            "gst_amount": 2,
+            "total_amount": 42,
+            "amount_in_words": "Forty Two Only",
+        },
+        [{"product_name": "Soap", "hsn_code": "3401", "qty": 2, "unit": "pcs", "price": 20, "tax_rate": 5, "line_total": 40}],
+        {"company_name": "NIROG"},
+    )
+    assert pdf_name == "POS202600001.pdf"
+    assert pdf_bytes.startswith(b"%PDF")
 
     from utils.auth import validate_csrf
 

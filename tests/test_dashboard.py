@@ -425,6 +425,94 @@ def test_collections_use_payment_date_not_sale_date(dash_tenants):
             q = DashboardQueries(cur)
             assert q.collections(today, today) == 0.0
             assert q.collections(old, old) == 40.0
+            cur.execute(
+                "UPDATE sales SET sale_status='Cancelled' WHERE id=%s AND tenant_id=%s",
+                (sale_id, tenant_a["id"]),
+            )
+            conn.commit()
+            assert q.collections(old, old) == 0.0
+            cancelled = q.cancelled_document_totals(today, today)
+            assert cancelled["invoice_amount"] == 100.0
+            assert cancelled["amount"] == 100.0
+        finally:
+            cur.close()
+            conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_cancel_sale_restores_all_lines_and_drops_collections(dash_tenants):
+    from db import get_db_connection
+    from models import sales_model
+    from models.dashboard_model import DashboardQueries
+
+    tenant_a, _tenant_b = dash_tenants
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        sale_id = _seed_sale(
+            cur, tenant_a["id"], "DA-CAN", 150, "Confirmed", unit_cost=10, price=50, qty=1
+        )
+        cur.execute(
+            "SELECT id AS product_id, stock_qty FROM products WHERE tenant_id=%s AND sku=%s",
+            (tenant_a["id"], "DA-CANSKU"),
+        )
+        first = cur.fetchone()
+        cur.execute(
+            """
+            INSERT INTO products (tenant_id, name, sku, cost_price, selling_price, stock_qty, status, low_stock_threshold)
+            VALUES (%s, 'Prod DA-CAN-2', 'DA-CAN2SKU', 8, 100, 20, 'active', 0)
+            """,
+            (tenant_a["id"],),
+        )
+        second_id = cur.lastrowid
+        cur.execute(
+            """
+            INSERT INTO sale_items (tenant_id, sale_id, product_id, qty, price, line_total, unit_cost, unit_cost_origin)
+            VALUES (%s, %s, %s, 1, 100, 100, 8, 'captured')
+            """,
+            (tenant_a["id"], sale_id, second_id),
+        )
+        cur.execute(
+            "UPDATE sales SET total_amount=150, paid_amount=150, payment_status='Paid' WHERE id=%s",
+            (sale_id,),
+        )
+        cur.execute(
+            """
+            INSERT INTO payments (tenant_id, sale_id, payment_date, amount, payment_mode)
+            VALUES (%s, %s, %s, 150, 'Cash')
+            """,
+            (tenant_a["id"], sale_id, date.today().isoformat()),
+        )
+        conn.commit()
+        start_stock_first = float(first["stock_qty"])
+        first_id = first["product_id"]
+    finally:
+        cur.close()
+        conn.close()
+
+    ctx = _flask_ctx(tenant_a["id"])
+    try:
+        sales_model.cancel_sale(sale_id)
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT sale_status FROM sales WHERE id=%s", (sale_id,))
+            assert cur.fetchone()["sale_status"] == "Cancelled"
+            cur.execute("SELECT stock_qty FROM products WHERE id=%s", (first_id,))
+            assert float(cur.fetchone()["stock_qty"]) == start_stock_first + 1
+            cur.execute("SELECT stock_qty FROM products WHERE id=%s", (second_id,))
+            assert float(cur.fetchone()["stock_qty"]) == 21
+            cur.execute(
+                "SELECT COUNT(*) AS c FROM stock_movements WHERE tenant_id=%s AND reference_id=%s AND reference_type='sale'",
+                (tenant_a["id"], sale_id),
+            )
+            assert cur.fetchone()["c"] == 2
+            q = DashboardQueries(cur)
+            today = date.today().isoformat()
+            assert q.collections(today, today) == 0.0
+            cancelled = q.cancelled_document_totals(today, today)
+            assert cancelled["invoice_amount"] == 150.0
         finally:
             cur.close()
             conn.close()

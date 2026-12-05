@@ -1,8 +1,9 @@
-from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, session, abort
+from flask import Blueprint, Response, render_template, request, redirect, url_for, flash, jsonify, session, abort
 from datetime import date
 from decimal import Decimal
 import re
 from utils.audit import write_audit
+from utils.invoice_pdf import build_invoice_pdf
 from utils.expiry import parse_date
 from utils.product_validate import page_window, parse_page
 from models import sales_model, product_model, customer_model, company_model, user_model, pos_model
@@ -285,21 +286,68 @@ def add_sale():
 
     return _render_add_sale(today, _empty_sale_form(today))
 
+def _invoice_line(row):
+    line = dict(row or {})
+    line["product_name"] = (line.get("product_name") or line.get("name") or "").strip() or "—"
+    line["hsn_code"] = (line.get("hsn_code") or "").strip() or "—"
+    line["unit"] = (line.get("unit") or "").strip()
+    line["price"] = float(line.get("price") or 0)
+    line["tax_rate"] = float(line.get("tax_rate") or 0)
+    line["line_total"] = float(line.get("line_total") or 0)
+    qty = line.get("qty")
+    if qty is None or qty == "":
+        line["qty"] = 0
+    else:
+        line["qty"] = float(qty)
+    return line
+
+
 def _render_sale_document(sale, items):
-    sale["amount_in_words"] = (
-        num2words(sale["total_amount"], lang="en_IN").title() + " Only"
-    )
+    items = [_invoice_line(item) for item in (items or [])]
+    sale = dict(sale or {})
+    total = float(sale.get("total_amount") or 0)
+    sale["total_amount"] = total
+    sale["subtotal"] = float(sale["subtotal"]) if sale.get("subtotal") is not None else None
+    sale["discount"] = float(sale.get("discount") or 0)
+    sale["discount_amount"] = float(sale.get("discount_amount") or 0)
+    sale["amount_in_words"] = num2words(total, lang="en_IN").title() + " Only"
     gst_amount = float(sale.get("gst_amount") or 0)
     if not gst_amount:
         gst_amount = 0
         for item in items:
-            gst_amount += float(item.get("line_total") or 0) * float(item.get("tax_rate") or 0) / 100.0
+            gst_amount += item["line_total"] * item["tax_rate"] / 100.0
     sale["gst_amount"] = gst_amount
     return render_template(
         "sales/sale_view.html",
         sale=sale,
         items=items,
         company=company_model.get_company(),
+    )
+
+
+def _sale_pdf_response(sale, items):
+    items = [_invoice_line(item) for item in (items or [])]
+    sale = dict(sale or {})
+    total = float(sale.get("total_amount") or 0)
+    sale["total_amount"] = total
+    sale["subtotal"] = float(sale["subtotal"]) if sale.get("subtotal") is not None else None
+    sale["discount"] = float(sale.get("discount") or 0)
+    sale["discount_amount"] = float(sale.get("discount_amount") or 0)
+    sale["amount_in_words"] = num2words(total, lang="en_IN").title() + " Only"
+    gst_amount = float(sale.get("gst_amount") or 0)
+    if not gst_amount:
+        gst_amount = 0
+        for item in items:
+            gst_amount += item["line_total"] * item["tax_rate"] / 100.0
+    sale["gst_amount"] = gst_amount
+    pdf_bytes, filename = build_invoice_pdf(sale, items, company_model.get_company() or {})
+    return Response(
+        pdf_bytes,
+        mimetype="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="%s"' % filename,
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -318,6 +366,14 @@ def pos_sale_view(pos_id):
     if not sale:
         abort(404)
     return _render_sale_document(sale, items)
+
+
+@sales_bp.route("/sales/pos/<int:pos_id>/pdf", methods=["GET"])
+def pos_sale_pdf(pos_id):
+    sale, items = pos_model.get_pos_sale_by_id(pos_id)
+    if not sale:
+        abort(404)
+    return _sale_pdf_response(sale, items)
 
 
 @sales_bp.route("/sales/pos/<int:pos_id>/cancel", methods=["POST"])

@@ -133,6 +133,10 @@ def _sale_user_label():
     return "IFNULL(NULLIF(TRIM(u.full_name), ''), u.username)"
 
 
+def _utf8(expr):
+    return "CONVERT((%s) USING utf8mb4) COLLATE utf8mb4_unicode_ci" % expr
+
+
 def _sale_filters(search, from_date, to_date, created_by, alias="s"):
     where = [
         "%s.tenant_id=%%s" % alias,
@@ -186,23 +190,28 @@ def _pos_list_sql(search, from_date, to_date, created_by):
         params.append(int(created_by))
     sql = """
         SELECT ps.id,
-               ps.bill_no AS invoice_no,
-               IFNULL(ps.sale_status, 'Confirmed') AS sale_status,
+               %s AS invoice_no,
+               %s AS sale_status,
                ps.sale_date,
                ps.total_amount,
                CAST(0 AS DECIMAL(10,2)) AS discount,
                ps.discount_amount,
-               ps.payment_status,
-               IFNULL(c.name, 'Walk-in') AS customer_name,
+               %s AS payment_status,
+               %s AS customer_name,
                ps.created_by,
                %s AS generated_by,
-               CONVERT('pos' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source
+               %s AS source
         FROM pos_sales ps
         LEFT JOIN customers c ON ps.customer_id = c.id AND c.tenant_id = ps.tenant_id
         LEFT JOIN users u ON u.id = ps.created_by AND u.tenant_id = ps.tenant_id
         WHERE %s
     """ % (
-        _sale_user_label(),
+        _utf8("ps.bill_no"),
+        _utf8("IFNULL(ps.sale_status, 'Confirmed')"),
+        _utf8("ps.payment_status"),
+        _utf8("IFNULL(c.name, 'Walk-in')"),
+        _utf8(_sale_user_label()),
+        _utf8("'pos'"),
         " AND ".join(where),
     )
     return sql, params
@@ -212,17 +221,17 @@ def _invoice_list_sql(search, from_date, to_date, created_by):
     where, params = _sale_filters(search, from_date, to_date, created_by, alias="s")
     sql = f"""
         SELECT s.id,
-               s.invoice_no,
-               IFNULL(s.sale_status, 'Confirmed') AS sale_status,
+               {_utf8("s.invoice_no")} AS invoice_no,
+               {_utf8("IFNULL(s.sale_status, 'Confirmed')")} AS sale_status,
                s.sale_date,
                s.total_amount,
                s.discount,
                s.discount_amount,
-               s.payment_status,
-               c.name AS customer_name,
+               {_utf8("s.payment_status")} AS payment_status,
+               {_utf8("c.name")} AS customer_name,
                s.created_by,
-               {_sale_user_label()} AS generated_by,
-               CONVERT('invoice' USING utf8mb4) COLLATE utf8mb4_unicode_ci AS source
+               {_utf8(_sale_user_label())} AS generated_by,
+               {_utf8("'invoice'")} AS source
         FROM sales s
         JOIN customers c ON s.customer_id = c.id AND c.tenant_id = s.tenant_id
         LEFT JOIN users u ON u.id = s.created_by AND u.tenant_id = s.tenant_id
@@ -819,127 +828,76 @@ def check_stock(product_id, qty):
     return row["stock_qty"] >= qty
 
 def cancel_sale(sale_id):
-
     conn = get_db_connection()
     cur = conn.cursor()
-
     try:
-
-        # ==========================================
-        # 1. Validate Sale
-        # ==========================================
-
-        cur.execute("""
+        cur.execute(
+            """
             SELECT sale_status
             FROM sales
             WHERE id = %s AND tenant_id = %s
-        """, (sale_id, tid()))
-
+            FOR UPDATE
+            """,
+            (sale_id, tid()),
+        )
         sale = cur.fetchone()
-
         if not sale:
             raise ValueError("Sale not found.")
-
-        if sale["sale_status"] == "Cancelled":
+        if (sale.get("sale_status") or "Confirmed") == "Cancelled":
             raise ValueError("Sale is already cancelled.")
 
-        # ==========================================
-        # 2. Fetch Sale Items
-        # ==========================================
-
-        cur.execute("""
+        cur.execute(
+            """
             SELECT product_id, qty
             FROM sale_items
-            WHERE sale_id = %s
-        """, (sale_id,))
-
-        items = cur.fetchall()
-
+            WHERE sale_id = %s AND tenant_id = %s
+            """,
+            (sale_id, tid()),
+        )
+        items = cur.fetchall() or []
         if not items:
             raise ValueError("Sale has no items to cancel.")
 
-        # ==========================================
-        # 3. Restore Stock + Create Stock Movement
-        # ==========================================
-
         for item in items:
-
-            # Restore product stock
-            cur.execute("""
+            if not item.get("product_id"):
+                continue
+            cur.execute(
+                """
                 UPDATE products
                 SET stock_qty = stock_qty + %s
                 WHERE id = %s AND tenant_id = %s
-            """, (
-                item["qty"],
-                item["product_id"],
-                tid(),
-            ))
-
+                """,
+                (item["qty"], item["product_id"], tid()),
+            )
             if cur.rowcount == 0:
                 raise ValueError(
-                    f"Unable to restore stock for "
-                    f"Product ID {item['product_id']}."
+                    "Unable to restore stock for Product ID %s." % item["product_id"]
                 )
-
-            # Create stock movement
-            cur.execute("""
+            cur.execute(
+                """
                 INSERT INTO stock_movements
-                (
-                    tenant_id,
-                    product_id,
-                    movement_type,
-                    quantity,
-                    reference_id,
-                    reference_type
-                )
-                VALUES
-                (
-                    %s,
-                    %s,
-                    'sale',
-                    %s,
-                    %s,
-                    'sale'
-                )
-            """, (
-                tid(),
-                item["product_id"],
-                item["qty"],
-                sale_id
-            ))
+                (tenant_id, product_id, movement_type, quantity, reference_id, reference_type)
+                VALUES (%s, %s, 'sale', %s, %s, 'sale')
+                """,
+                (tid(), item["product_id"], item["qty"], sale_id),
+            )
 
-        # ==========================================
-        # 4. Update Sale Status
-        # ==========================================
-
-            cur.execute("""
+        cur.execute(
+            """
             UPDATE sales
             SET sale_status = 'Cancelled'
             WHERE id = %s AND tenant_id = %s
-        """, (sale_id, tid()))
-
+              AND IFNULL(sale_status, 'Confirmed') <> 'Cancelled'
+            """,
+            (sale_id, tid()),
+        )
         if cur.rowcount == 0:
-            raise ValueError(
-                f"Unable to cancel Sale ID {sale_id}."
-            )
-
-        # ==========================================
-        # 5. Commit
-        # ==========================================
-
+            raise ValueError("Unable to cancel Sale ID %s." % sale_id)
         conn.commit()
-
     except Exception:
-
-        # ==========================================
-        # Rollback
-        # ==========================================
-
         conn.rollback()
         raise
-
     finally:
-
         cur.close()
         conn.close()
 
@@ -954,7 +912,8 @@ def get_sales_summary(from_date=None, to_date=None, created_by=None, search=""):
                 COUNT(CASE WHEN listed.sale_status = 'Confirmed' THEN 1 END) AS total_sales,
                 COUNT(CASE WHEN listed.sale_status = 'Confirmed' AND listed.sale_date = CURDATE() THEN 1 END) AS today_sales,
                 COALESCE(SUM(CASE WHEN listed.sale_status = 'Confirmed' THEN listed.total_amount ELSE 0 END), 0) AS total_revenue,
-                COUNT(CASE WHEN listed.sale_status = 'Cancelled' THEN 1 END) AS cancelled_sales
+                COUNT(CASE WHEN listed.sale_status = 'Cancelled' THEN 1 END) AS cancelled_sales,
+                COALESCE(SUM(CASE WHEN listed.sale_status = 'Cancelled' THEN listed.total_amount ELSE 0 END), 0) AS cancelled_amount
             FROM (%s) AS listed
             """
             % sql,

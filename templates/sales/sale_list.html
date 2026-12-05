@@ -42,6 +42,7 @@
     <div class="dash-kpi">
       <div class="dash-kpi-label">Cancelled</div>
       <div class="dash-kpi-value">{{ sales_summary.cancelled_sales or 0 }}</div>
+      <div class="text-muted small mt-1">₹ {{ "%.2f"|format(sales_summary.cancelled_amount or 0) }} in this list</div>
     </div>
   </div>
 </div>

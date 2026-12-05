@@ -104,6 +104,14 @@ The failure is `tests/test_schema_versions.py::test_tenant_id_default_matches_le
 - **Tenant isolation:** Products, services, customers, sessions, bill locks, and stock updates are all keyed by `tid()`. Cross-tenant ids fail closed. POS day sessions are unique per tenant rather than globally per user id.
 - **AuthZ / CSRF:** Existing CSRF validation is unchanged. POS mutations still require a create grant on sales or POS; staff may complete POS via the existing path allow-list plus that grant.
 
+## Print / sales view (5 Dec 2026)
+
+POS bills on `/sales/pos/<id>` reuse the sales invoice template. Line items were stored but could disappear in **Print Invoice**: `html { overflow-x: clip }` plus `page-break-inside: avoid` on the items table clipped the table off the first printed page. Print CSS now allows overflow, and POS lines are loaded with `product_name`, qty, rate, GST, amount, HSN/unit (product or service). Totals and checkout accounting are unchanged.
+
+Print layout follow-up: Shop Details / Customer Details boxes share the same height and a smaller type size. POS Bill (or Sales Invoice) meta is one line. Subtotal, discount, GST, and grand total sit in a separate block after the item rows so they print once at the end of a multi-page bill instead of repeating via `table-footer-group`.
+
+After POS checkout, **Print** downloads a PDF named `{bill_no}.pdf` (`Content-Disposition` plus `showSaveFilePicker` suggestedName / `a.download`). The Windows “Save Print Output As” dialog from Microsoft Print to PDF cannot be given a default name by a web page; the generated file uses the bill number instead. Checkout totals are unchanged.
+
 ## Remaining (not P1 for this pass)
 
 - POS still uses a separate ledger; shop sales reports do not automatically include POS (documented P2).

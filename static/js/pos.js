@@ -51,6 +51,50 @@
         };
     }
 
+    function saveAndPrintPdf(pdfUrl, filename, billNo) {
+        var picker = window.showSaveFilePicker
+            ? window.showSaveFilePicker({
+                suggestedName: filename,
+                types: [{ description: "PDF", accept: { "application/pdf": [".pdf"] } }]
+            })
+            : Promise.resolve(null);
+        picker.then(function (handle) {
+            return fetch(pdfUrl, { credentials: "same-origin" }).then(function (res) {
+                if (!res.ok) {
+                    throw new Error("pdf");
+                }
+                return res.blob().then(function (blob) {
+                    var pdfBlob = blob.type ? blob : new Blob([blob], { type: "application/pdf" });
+                    var write = handle
+                        ? handle.createWritable().then(function (writable) {
+                            return writable.write(pdfBlob).then(function () { return writable.close(); });
+                        })
+                        : Promise.resolve().then(function () {
+                            var a = document.createElement("a");
+                            a.href = URL.createObjectURL(pdfBlob);
+                            a.download = filename;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                        });
+                    return write.then(function () {
+                        var win = window.open(URL.createObjectURL(pdfBlob), "pospdf_" + billNo);
+                        if (win) {
+                            setTimeout(function () {
+                                try { win.print(); } catch (err) {}
+                            }, 400);
+                        }
+                    });
+                });
+            });
+        }).catch(function (err) {
+            if (err && err.name === "AbortError") {
+                return;
+            }
+            window.open(pdfUrl, "pospdf_" + billNo);
+        });
+    }
+
     function lineKey(item) {
         if (item.product_id) return item.item_type + ":" + item.product_id;
         return "quick:" + item.name + ":" + item.price;
@@ -531,16 +575,26 @@
                     Swal.fire({ icon: "error", title: (result.body && result.body.error) || "Could not complete sale" });
                     return;
                 }
-                Swal.fire({
-                    icon: "success",
-                    title: "Sale complete",
-                    text: "Bill " + result.body.bill_no + " · " + money(result.body.grand_total)
-                });
+                const billNo = result.body.bill_no;
+                const pdfUrl = result.body.pdf_url || ("/sales/pos/" + result.body.id + "/pdf");
+                const pdfName = result.body.pdf_filename || (String(billNo || "invoice").replace(/[^A-Za-z0-9._-]+/g, "-") + ".pdf");
                 cart = [];
                 els.discount.value = "0";
                 checkoutBusy = false;
                 renderCart();
                 loadCatalog();
+                Swal.fire({
+                    icon: "success",
+                    title: "Bill " + billNo,
+                    text: "Save and print " + pdfName,
+                    showCancelButton: true,
+                    confirmButtonText: "Print",
+                    cancelButtonText: "Skip"
+                }).then(function (choice) {
+                    if (choice.isConfirmed) {
+                        saveAndPrintPdf(pdfUrl, pdfName, billNo);
+                    }
+                });
             })
             .catch(function () {
                 checkoutBusy = false;

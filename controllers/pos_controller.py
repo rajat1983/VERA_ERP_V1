@@ -1,4 +1,4 @@
-from flask import Blueprint, abort, jsonify, render_template, request, session
+from flask import Blueprint, abort, jsonify, render_template, request, session, url_for
 
 from models import company_model, pos_model
 from utils.audit import write_audit
@@ -68,4 +68,7 @@ def complete():
     except Exception:
         return jsonify(ok=False, error="Could not complete the sale."), 400
     write_audit("CREATE", "pos", "sale", result["id"], result["bill_no"])
+    result["print_url"] = url_for("sales.pos_sale_view", pos_id=result["id"], print=1)
+    result["pdf_url"] = url_for("sales.pos_sale_pdf", pos_id=result["id"])
+    result["pdf_filename"] = "%s.pdf" % result["bill_no"]
     return jsonify(ok=True, **result)

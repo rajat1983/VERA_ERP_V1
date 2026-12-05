@@ -250,6 +250,9 @@ html.sidebar-collapsed .sidebar-toggle {
 @media print {
   html, body {
     background: #fff !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
   .app-sidebar-desktop,
   .app-offcanvas,
@@ -261,10 +264,14 @@ html.sidebar-collapsed .sidebar-toggle {
     display: none !important;
   }
   .app-shell,
-  .app-content {
+  .app-content,
+  .app-main {
     display: block !important;
     width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
     min-height: 0 !important;
+    overflow: visible !important;
     background: #fff !important;
   }
   .app-main {

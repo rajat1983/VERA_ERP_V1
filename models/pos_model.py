@@ -560,19 +560,40 @@ def get_pos_sale_by_id(pos_id):
         cur.execute(
             """
             SELECT
-                psi.*,
+                psi.id,
+                psi.pos_sale_id,
+                psi.product_id,
+                psi.item_type,
                 psi.name AS product_name,
-                COALESCE(p.hsn_code, '') AS hsn_code,
-                COALESCE(p.unit, '') AS unit
+                psi.qty,
+                psi.price,
+                psi.tax_rate,
+                psi.line_total,
+                psi.line_gst,
+                CASE
+                    WHEN psi.item_type = 'product' THEN COALESCE(p.hsn_code, '')
+                    ELSE ''
+                END AS hsn_code,
+                CASE
+                    WHEN psi.item_type = 'product' THEN COALESCE(p.unit, '')
+                    WHEN psi.item_type = 'service' THEN COALESCE(sv.unit, '')
+                    ELSE ''
+                END AS unit
             FROM pos_sale_items psi
             LEFT JOIN products p
-                ON psi.product_id = p.id AND p.tenant_id = psi.tenant_id
+                ON psi.item_type = 'product'
+               AND psi.product_id = p.id
+               AND p.tenant_id = psi.tenant_id
+            LEFT JOIN services sv
+                ON psi.item_type = 'service'
+               AND psi.product_id = sv.id
+               AND sv.tenant_id = psi.tenant_id
             WHERE psi.pos_sale_id = %s AND psi.tenant_id = %s
             ORDER BY psi.id
             """,
             (pos_id, tid()),
         )
-        items = cur.fetchall() or []
+        items = [dict(row) for row in (cur.fetchall() or [])]
         sale = dict(sale)
         sale["source"] = "pos"
         sale["invoice_no"] = sale.get("bill_no")

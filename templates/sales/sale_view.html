@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Invoice {{ sale.invoice_no }} — VERA ERP{% endblock %}
+{% block title %}{% if request.args.get('print') %}{{ sale.invoice_no }}{% else %}Invoice {{ sale.invoice_no }} — VERA ERP{% endif %}{% endblock %}
 {% block page_title %}Invoice{% endblock %}
 {% block content %}
 <style>
@@ -7,48 +7,108 @@
   max-width: 210mm;
   margin: 0 auto;
   background: #fff;
-  padding: 4px 0 16px;
+  padding: 4px 0 12px;
+  font-size: 12px;
+  line-height: 1.35;
 }
 .invoice-parties {
   width: 100%;
   border-collapse: separate;
-  border-spacing: 12px 0;
+  border-spacing: 8px 0;
   table-layout: fixed;
-  margin: 0 -12px 8px;
+  margin: 0 -8px 6px;
 }
 .invoice-parties > tbody > tr > td {
   width: 50%;
-  vertical-align: top;
+  vertical-align: stretch;
   padding: 0;
+  height: 1px;
 }
 .invoice-parties .card {
   margin: 0;
   height: 100%;
+  display: flex;
+  flex-direction: column;
 }
-.invoice-parties .card-header,
-.invoice-meta .card-header {
-  padding: 8px 12px;
+.invoice-parties .card-header {
+  padding: 5px 10px;
+  font-size: 12px;
 }
 .invoice-parties .card-body {
-  padding: 10px 12px;
+  padding: 8px 10px;
+  flex: 1 1 auto;
+  min-height: 8.4rem;
+  font-size: 11px;
 }
-.invoice-meta .card-body {
-  padding: 10px 8px;
+.invoice-parties .party-name {
+  font-size: 14px;
+  font-weight: 700;
+  margin: 0 0 4px;
+  line-height: 1.2;
 }
-.invoice-items thead th {
+.invoice-meta {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 8px 0;
+  padding: 6px 10px;
+  background: #212529;
+  color: #fff;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.2;
+  overflow: hidden;
+}
+.invoice-meta-title {
+  font-weight: 700;
+  white-space: nowrap;
+  margin-right: 4px;
+}
+.invoice-meta-item {
+  white-space: nowrap;
+  color: #e5e7eb;
+}
+.invoice-meta-item strong {
+  color: #fff;
+  font-weight: 650;
+}
+.invoice-meta .badge {
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.invoice-items,
+.invoice-totals {
+  font-size: 11px;
+  margin-bottom: 0;
+}
+.invoice-items thead th,
+.invoice-totals th,
+.invoice-totals td {
+  padding: 4px 6px;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
+.invoice-items td {
+  padding: 4px 6px;
+}
+.invoice-totals {
+  margin-top: 0;
+  page-break-inside: avoid;
+}
 .invoice-words {
-  padding: 10px 12px;
+  padding: 8px 4px 4px;
+  font-size: 11px;
 }
 .invoice-sign {
   width: 100%;
-  margin-top: 28px;
+  margin-top: 20px;
+  font-size: 11px;
 }
 .invoice-sign td {
   width: 50%;
-  padding-top: 28px;
+  padding-top: 20px;
 }
 @media print {
   @page {
@@ -61,10 +121,11 @@
     max-width: none;
     padding: 0;
     margin: 0;
+    font-size: 11px;
   }
   .invoice-parties {
-    border-spacing: 8px 0;
-    margin: 0 0 8px;
+    border-spacing: 6px 0;
+    margin: 0 0 6px;
     page-break-inside: avoid;
   }
   .invoice-parties,
@@ -77,6 +138,15 @@
     display: table-cell !important;
     width: 50% !important;
     max-width: 50% !important;
+    height: auto;
+    vertical-align: stretch !important;
+  }
+  .invoice-parties .card {
+    display: flex !important;
+    height: 100% !important;
+  }
+  .invoice-parties .card-body {
+    min-height: 7.6rem;
   }
   .card,
   .card-header,
@@ -85,24 +155,31 @@
   .table-success,
   .bg-primary,
   .bg-success,
-  .bg-dark {
+  .bg-dark,
+  .invoice-meta {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  .invoice-meta,
+  .invoice-meta {
+    page-break-inside: avoid;
+    flex-wrap: nowrap;
+  }
   .invoice-items {
+    page-break-inside: auto;
+  }
+  .invoice-items thead {
+    display: table-header-group;
+  }
+  .invoice-items tfoot {
+    display: none;
+  }
+  .invoice-items tr {
     page-break-inside: avoid;
   }
-  .invoice-meta .row {
-    display: table !important;
-    width: 100% !important;
-    table-layout: fixed;
-  }
-  .invoice-meta .row > [class*="col-"] {
-    display: table-cell !important;
-    width: 25% !important;
-    float: none !important;
-    max-width: none !important;
+  .invoice-totals,
+  .invoice-words,
+  .invoice-sign {
+    page-break-inside: avoid;
   }
 }
 </style>
@@ -121,17 +198,17 @@
       <td>
         <div class="card border-primary shadow-sm">
           <div class="card-header bg-primary text-white">
-            <strong>Company Details</strong>
+            <strong>Shop Details</strong>
           </div>
           <div class="card-body">
-            <h4 class="fw-bold text-primary mb-2">{{ company.company_name if company else '—' }}</h4>
+            <div class="party-name text-primary">{{ company.company_name if company else '—' }}</div>
             {% if company %}
-            <div>{{ company.address1 }}</div>
+            <div>{{ company.address1 or '—' }}</div>
             {% if company.address2 %}<div>{{ company.address2 }}</div>{% endif %}
-            <div>{{ company.city }}{% if company.state %}, {{ company.state }}{% endif %} {{ company.pincode or '' }}</div>
-            <div><strong>GSTIN :</strong> {{ company.gstin }}</div>
-            <div><strong>Phone :</strong> {{ company.phone }}</div>
-            <div><strong>Email :</strong> {{ company.email }}</div>
+            <div>{{ company.city or '—' }}{% if company.state %}, {{ company.state }}{% endif %} {{ company.pincode or '' }}</div>
+            <div><strong>GSTIN :</strong> {{ company.gstin or '—' }}</div>
+            <div><strong>Phone :</strong> {{ company.phone or '—' }}</div>
+            <div><strong>Email :</strong> {{ company.email or '—' }}</div>
             {% endif %}
           </div>
         </div>
@@ -142,16 +219,18 @@
             <strong>Customer Details</strong>
           </div>
           <div class="card-body">
-            <h4 class="fw-bold mb-2">{{ sale.customer_name }}</h4>
+            <div class="party-name">{{ sale.customer_name or '—' }}</div>
             <div>{{ sale.address or '—' }}</div>
             {% if sale.customer_city or sale.customer_state or sale.customer_pincode %}
             <div>
               {{ sale.customer_city or '' }}{% if sale.customer_state %}{{ ', ' if sale.customer_city else '' }}{{ sale.customer_state }}{% endif %}
               {{ sale.customer_pincode or '' }}
             </div>
+            {% else %}
+            <div>—</div>
             {% endif %}
-            {% if sale.customer_gstin %}<div class="mt-2"><strong>GSTIN :</strong> {{ sale.customer_gstin }}</div>{% endif %}
-            <div class="mt-2"><strong>Phone :</strong> {{ sale.phone or '—' }}</div>
+            <div><strong>GSTIN :</strong> {{ sale.customer_gstin or '—' }}</div>
+            <div><strong>Phone :</strong> {{ sale.phone or '—' }}</div>
             <div><strong>Email :</strong> {{ sale.email or '—' }}</div>
           </div>
         </div>
@@ -159,37 +238,16 @@
     </tr>
   </table>
 
-  <div class="card shadow-sm mt-3 mb-3 invoice-meta">
-    <div class="card-header bg-dark text-white">
-      <strong>{% if sale.source == 'pos' %}POS Bill{% else %}Sales Invoice{% endif %}</strong>
-    </div>
-    <div class="card-body">
-      <div class="row text-center g-0">
-        <div class="col">
-          <small class="text-muted">{% if sale.source == 'pos' %}Bill No{% else %}Invoice No{% endif %}</small>
-          <h5 class="mb-0">{{ sale.invoice_no }}</h5>
-        </div>
-        <div class="col">
-          <small class="text-muted">Invoice Date</small>
-          <h5 class="mb-0">{{ sale.sale_date.strftime('%d-%b-%Y') if sale.sale_date else '—' }}</h5>
-        </div>
-        <div class="col">
-          <small class="text-muted">Generated by</small>
-          <h5 class="mb-0">{{ sale.generated_by or '—' }}</h5>
-        </div>
-        <div class="col">
-          <small class="text-muted">Status</small>
-          <div><span class="badge bg-success">{{ sale.sale_status }}</span></div>
-        </div>
-        <div class="col">
-          <small class="text-muted">Payment</small>
-          <div><span class="badge bg-warning text-dark">{{ sale.payment_status }}</span></div>
-        </div>
-      </div>
-    </div>
+  <div class="invoice-meta">
+    <span class="invoice-meta-title">{% if sale.source == 'pos' %}POS Bill{% else %}Sales Invoice{% endif %}</span>
+    <span class="invoice-meta-item">{% if sale.source == 'pos' %}Bill No{% else %}Invoice No{% endif %} <strong>{{ sale.invoice_no }}</strong></span>
+    <span class="invoice-meta-item">Date <strong>{{ sale.sale_date.strftime('%d-%b-%Y') if sale.sale_date else '—' }}</strong></span>
+    <span class="invoice-meta-item">Generated by <strong>{{ sale.generated_by or '—' }}</strong></span>
+    <span class="invoice-meta-item">Status <span class="badge bg-success">{{ sale.sale_status }}</span></span>
+    <span class="invoice-meta-item">Payment <span class="badge bg-warning text-dark">{{ sale.payment_status }}</span></span>
   </div>
 
-  <table class="table table-bordered invoice-items mb-2">
+  <table class="table table-bordered invoice-items mb-0">
     <thead class="table-dark">
       <tr>
         <th width="5%">#</th>
@@ -202,10 +260,15 @@
       </tr>
     </thead>
     <tbody>
+      {% if items %}
       {% for i in items %}
       <tr>
         <td>{{ loop.index }}</td>
-        <td>{{ i.product_name }}</td>
+        <td>
+          {{ i.product_name }}
+          {% if i.item_type == 'service' %}<div class="text-muted small">Service</div>{% endif %}
+          {% if i.item_type == 'quick' %}<div class="text-muted small">Quick sale</div>{% endif %}
+        </td>
         <td class="text-center">{{ i.hsn_code or '—' }}</td>
         <td class="text-center">{{ i.qty }}{% if i.unit %} {{ i.unit }}{% endif %}</td>
         <td class="text-end">₹ {{ "{:,.2f}".format(i.price) }}</td>
@@ -213,25 +276,31 @@
         <td class="text-end">₹ {{ "{:,.2f}".format(i.line_total) }}</td>
       </tr>
       {% endfor %}
+      {% else %}
+      <tr>
+        <td colspan="7" class="text-center text-muted py-3">No line items on this bill.</td>
+      </tr>
+      {% endif %}
     </tbody>
-    <tfoot>
-      <tr>
-        <th colspan="6" class="text-end">Sub Total</th>
-        <th class="text-end">₹ {{ "{:,.2f}".format(sale.subtotal if sale.subtotal is not none else items|sum(attribute='line_total')) }}</th>
-      </tr>
-      <tr>
-        <th colspan="6" class="text-end">Discount ({{ "%.0f"|format(sale.discount or 0) }}%)</th>
-        <th class="text-end text-danger">− ₹ {{ "{:,.2f}".format(sale.discount_amount or 0) }}</th>
-      </tr>
-      <tr>
-        <th colspan="6" class="text-end">GST</th>
-        <th class="text-end">₹ {{ "{:,.2f}".format(sale.gst_amount or 0) }}</th>
-      </tr>
-      <tr class="table-success">
-        <th colspan="6" class="text-end">Grand Total</th>
-        <th class="text-end">₹ {{ "{:,.2f}".format(sale.total_amount) }}</th>
-      </tr>
-    </tfoot>
+  </table>
+
+  <table class="table table-bordered invoice-totals">
+    <tr>
+      <th colspan="6" class="text-end">Sub Total</th>
+      <th class="text-end" width="18%">₹ {{ "{:,.2f}".format(sale.subtotal if sale.subtotal is not none else items|sum(attribute='line_total')) }}</th>
+    </tr>
+    <tr>
+      <th colspan="6" class="text-end">Discount ({{ "%.0f"|format(sale.discount or 0) }}%)</th>
+      <th class="text-end text-danger">− ₹ {{ "{:,.2f}".format(sale.discount_amount or 0) }}</th>
+    </tr>
+    <tr>
+      <th colspan="6" class="text-end">GST</th>
+      <th class="text-end">₹ {{ "{:,.2f}".format(sale.gst_amount or 0) }}</th>
+    </tr>
+    <tr class="table-success">
+      <th colspan="6" class="text-end">Grand Total</th>
+      <th class="text-end">₹ {{ "{:,.2f}".format(sale.total_amount) }}</th>
+    </tr>
   </table>
 
   <div class="invoice-words">
@@ -246,4 +315,19 @@
     </tr>
   </table>
 </div>
+{% endblock %}
+{% block extra_js %}
+{% if request.args.get('print') %}
+<script>
+  document.title = {{ (sale.invoice_no or "POS")|tojson }};
+  window.addEventListener("load", function () {
+    setTimeout(function () { window.print(); }, 250);
+  });
+  window.addEventListener("afterprint", function () {
+    if (window.opener) {
+      window.close();
+    }
+  });
+</script>
+{% endif %}
 {% endblock %}

@@ -9,7 +9,8 @@
 | Metric | Date used | Window |
 | --- | --- | --- |
 | Revenue, purchases, gross profit, sales charts, top products/customers/vendor | Document date (`sales.sale_date`, `pos_sales.sale_date`, `purchases.purchase_date`) | Selected range |
-| Collections and collections chart | Payment date (`payments.payment_date`, `DATE(pos_payments.created_at)`) | Selected range |
+| Collections and collections chart | Payment date (`payments.payment_date`, `DATE(pos_payments.created_at)`), cancelled documents excluded | Selected range |
+| Cancelled inv amount | Document date of cancelled invoices and POS bills | Selected range |
 | Receivables, payables, invoice status, inventory, low stock, business health | Current snapshot | Not ranged |
 
 Presets **7 / 30 / 90** are inclusive calendar days ending today. Custom uses `from_date` / `to_date`. Invalid values, inverted ranges, and spans over 366 days fall back with a flash warning. Previous-period deltas use the immediately preceding window of the same length.

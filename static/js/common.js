@@ -51,7 +51,7 @@ function veraPathAllowed(path, method) {
     if (path.indexOf("/admin") === 0 || path.indexOf("/users") === 0 || path.indexOf("/settings") === 0) {
         return false;
     }
-    if (path.indexOf("/delete") !== -1 || path.indexOf("/cancel/") !== -1) {
+    if (path.indexOf("/delete") !== -1 || path.indexOf("/cancel/") !== -1 || /\/cancel$/.test(path)) {
         return false;
     }
     if (role === "manager") {
@@ -202,12 +202,39 @@ document.addEventListener("submit", function (e) {
     if (url.origin !== window.location.origin) {
         return;
     }
-    if (veraPathAllowed(url.pathname, method)) {
+    if (!veraPathAllowed(url.pathname, method)) {
+        e.preventDefault();
+        e.stopPropagation();
+        veraShowDenied();
         return;
     }
-    e.preventDefault();
-    e.stopPropagation();
-    veraShowDenied();
+    if (form.classList.contains("js-confirm-post") && form.getAttribute("data-confirmed") !== "1") {
+        e.preventDefault();
+        e.stopPropagation();
+        const text = form.getAttribute("data-confirm") || "This cannot be undone.";
+        const isCancel = text.toLowerCase().indexOf("cancel") !== -1;
+        const run = function () {
+            form.setAttribute("data-confirmed", "1");
+            form.submit();
+        };
+        if (window.Swal) {
+            Swal.fire({
+                title: isCancel ? "Cancel this bill?" : "Are you sure?",
+                text: text,
+                icon: "warning",
+                showCancelButton: true,
+                confirmButtonColor: "#dc3545",
+                confirmButtonText: isCancel ? "Yes, cancel" : "Yes, continue",
+                cancelButtonText: "No"
+            }).then(function (result) {
+                if (result.isConfirmed) {
+                    run();
+                }
+            });
+        } else if (window.confirm(text)) {
+            run();
+        }
+    }
 }, true);
 
 function initializeSidebarToggle() {

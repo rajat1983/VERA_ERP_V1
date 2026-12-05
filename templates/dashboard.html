@@ -2,7 +2,7 @@
 {% block title %}Dashboard — VERA ERP{% endblock %}
 {% block page_title %}Dashboard{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/vera-dashboard.css') }}?v=11">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/vera-dashboard.css') }}?v=12">
 {% endblock %}
 {% block extra_head %}
 <script src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
@@ -30,7 +30,8 @@
         Signed in as {{ session.get('full_name') or session.get('username') }}.
         {% endif %}
         Revenue, profit and charts use <strong>document dates</strong>.
-        Collections use <strong>payment dates</strong>.
+        Collections use <strong>payment dates</strong> and exclude cancelled bills.
+        Cancelled inv amount uses <strong>document dates</strong>.
         Receivables, payables, stock and health are <strong>current snapshots</strong>.
       </p>
       <p class="dash-refreshed mb-0" aria-live="polite">Last refreshed {{ refreshed_at }}</p>
@@ -61,7 +62,7 @@
   {% endif %}
 
   <div class="row g-3 mb-3">
-    <div class="col-6 col-lg-4 col-xl-2">
+    <div class="col-6 col-lg-4 col-xl">
       <div class="dash-kpi">
         <div class="dash-kpi-top">
           <span class="dash-kpi-icon" aria-hidden="true"><i class="bi bi-graph-up-arrow"></i></span>
@@ -72,7 +73,7 @@
         <div class="dash-kpi-hint">Invoice ₹ {{ "{:,.2f}".format(kpi.invoice_sales) }} · POS ₹ {{ "{:,.2f}".format(kpi.pos_sales) }}</div>
       </div>
     </div>
-    <div class="col-6 col-lg-4 col-xl-2">
+    <div class="col-6 col-lg-4 col-xl">
       <div class="dash-kpi">
         <div class="dash-kpi-top">
           <span class="dash-kpi-icon" aria-hidden="true"><i class="bi bi-bag-check"></i></span>
@@ -83,7 +84,7 @@
         <div class="dash-kpi-hint">{{ kpi.purchase_count or 0 }} document{{ 's' if (kpi.purchase_count or 0) != 1 else '' }}</div>
       </div>
     </div>
-    <div class="col-6 col-lg-4 col-xl-2">
+    <div class="col-6 col-lg-4 col-xl">
       <div class="dash-kpi">
         <div class="dash-kpi-top">
           <span class="dash-kpi-icon" aria-hidden="true"><i class="bi bi-percent"></i></span>
@@ -98,7 +99,7 @@
         {% endif %}
       </div>
     </div>
-    <div class="col-6 col-lg-4 col-xl-2">
+    <div class="col-6 col-lg-4 col-xl">
       <div class="dash-kpi dash-kpi-ok">
         <div class="dash-kpi-top">
           <span class="dash-kpi-icon" aria-hidden="true"><i class="bi bi-cash-stack"></i></span>
@@ -106,10 +107,21 @@
         </div>
         <div class="dash-kpi-value">₹ {{ "{:,.2f}".format(kpi.collections) }}</div>
         {{ delta_chip(kpi.collections_delta) }}
-        <div class="dash-kpi-hint">By payment date in this range</div>
+        <div class="dash-kpi-hint">Paid invoices and POS in this range · cancelled excluded</div>
       </div>
     </div>
-    <div class="col-6 col-lg-4 col-xl-2">
+    <div class="col-6 col-lg-4 col-xl">
+      <div class="dash-kpi dash-kpi-warn">
+        <div class="dash-kpi-top">
+          <span class="dash-kpi-icon" aria-hidden="true"><i class="bi bi-x-circle"></i></span>
+          <div class="dash-kpi-label">Cancelled inv amount</div>
+        </div>
+        <div class="dash-kpi-value">₹ {{ "{:,.2f}".format(kpi.cancelled_sales_amount) }}</div>
+        {{ delta_chip(kpi.cancelled_sales_delta) }}
+        <div class="dash-kpi-hint">Invoice ₹ {{ "{:,.2f}".format(kpi.cancelled_invoice_amount) }} · POS ₹ {{ "{:,.2f}".format(kpi.cancelled_pos_amount) }} · document date</div>
+      </div>
+    </div>
+    <div class="col-6 col-lg-4 col-xl">
       <div class="dash-kpi dash-kpi-warn">
         <div class="dash-kpi-top">
           <span class="dash-kpi-icon" aria-hidden="true"><i class="bi bi-receipt"></i></span>
@@ -119,7 +131,7 @@
         <div class="dash-kpi-hint">{{ payments.outstanding_count }} open invoice{{ 's' if payments.outstanding_count != 1 else '' }} · snapshot</div>
       </div>
     </div>
-    <div class="col-6 col-lg-4 col-xl-2">
+    <div class="col-6 col-lg-4 col-xl">
       <a class="dash-kpi dash-kpi-link {% if kpi.low_stock %}dash-kpi-danger{% endif %}" href="{{ url_for('inventory.low_stock') }}">
         <div class="dash-kpi-top">
           <span class="dash-kpi-icon" aria-hidden="true"><i class="bi bi-box-seam"></i></span>
