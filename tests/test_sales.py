@@ -342,6 +342,74 @@ def test_duplicate_product_ids_canonicalized(shops):
         ctx.pop()
 
 
+def test_quantity_decimal_places_accepted_and_rejected(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        cid = _customer("81" + stamp)
+        pid = product_model.add_product(_payload("Q%s" % stamp, stock_qty=20, tax_rate=18))
+        for qty in ("1.2", "1.25", "1.234"):
+            sale_id = sales_model.create_sale(
+                **_sale_kwargs(cid, pid, items=[{"product_id": pid, "qty": qty, "price": "10"}])
+            )
+            _sale, items = sales_model.get_sale_by_id(sale_id)
+            assert Decimal(str(items[0]["qty"])) == Decimal(qty).quantize(Decimal("0.001"))
+        with pytest.raises(ValueError, match="3 decimal places"):
+            sales_model.create_sale(
+                **_sale_kwargs(
+                    cid,
+                    pid,
+                    items=[{"product_id": pid, "qty": "1.2345", "price": "10"}],
+                )
+            )
+        assert _count_sales(tenant_a["id"]) == 3
+        assert _stock(pid) == Decimal("20") - Decimal("1.2") - Decimal("1.25") - Decimal("1.234")
+    finally:
+        ctx.pop()
+
+
+def test_zero_price_line_allowed_negative_rejected(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-6:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        cid = _customer("82" + stamp)
+        pid = product_model.add_product(_payload("Z%s" % stamp, stock_qty=5, tax_rate=18))
+        with pytest.raises(ValueError, match="negative"):
+            sales_model.create_sale(
+                **_sale_kwargs(cid, pid, items=[{"product_id": pid, "qty": 1, "price": "-0.01"}])
+            )
+        sale_id = sales_model.create_sale(
+            **_sale_kwargs(
+                cid,
+                pid,
+                discount=10,
+                items=[{"product_id": pid, "qty": 2, "price": "0"}],
+            )
+        )
+        sale, items = sales_model.get_sale_by_id(sale_id)
+        assert float(items[0]["price"]) == 0.0
+        assert float(items[0]["line_total"]) == 0.0
+        assert float(sale["gst_amount"]) == 0.0
+        assert float(sale["discount_amount"]) == 0.0
+        assert float(sale["total_amount"]) == 0.0
+        assert _stock(pid) == Decimal("3")
+        assert Decimal(str(_moves(sale_id)[0]["quantity"])) == Decimal("-2")
+    finally:
+        ctx.pop()
+
+
+def test_add_sale_js_allows_zero_price_and_rejects_excess_qty_decimals():
+    js = Path("static/js/sales.js").read_text(encoding="utf-8")
+    html = Path("templates/sales/sale_create.html").read_text(encoding="utf-8")
+    assert "price < 0" in js
+    assert "price <= 0" not in js
+    assert "saleQtyHasExcessDecimals" in js
+    assert 'min="0"' in html
+    assert 'step="0.001"' in html
+
+
 def test_fractional_quantity_precision(shops):
     tenant_a, _tenant_b = shops
     stamp = str(int(time.time()))[-6:]

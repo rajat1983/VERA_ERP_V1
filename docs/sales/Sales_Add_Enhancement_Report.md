@@ -4,7 +4,7 @@
 **Out of scope:** `/sales` listing, sales edit, cancellation, POS.  
 **Branch:** `VERA_ERP_V4`  
 **Date:** 5 December 2026  
-**Status:** Architecture corrections for product/customer validation, historical snapshots, Decimal/date input, form preservation, and tenant-scoped Quick Add are implemented.
+**Status:** Architecture corrections plus sales-only 3-dp quantity reject and zero-price JS/backend alignment are implemented.
 
 ## Findings
 
@@ -17,6 +17,8 @@
 | S5 | Medium | Quantity used `int()`, truncating fractions. Date was unvalidated. NaN/Inf/out-of-range money could raise or persist badly. |
 | S6 | Medium | Failed POSTs re-rendered a blank form. Confirm-then-submit had no busy flag, so double submit was possible. |
 | S7 | Policy | Staff may POST `/sales/add`. The UI always exposes selling price and 0–100% discount. **No role-based price or discount cap exists in code.** |
+| S8 | Medium | Shared `parse_qty()` silently quantized more than 3 decimal places (`1.2345` → `1.235`). |
+| S9 | Medium | Backend allowed `price = 0`; add-sale JS treated `price <= 0` as incomplete, so free/promotional lines could not be confirmed in the browser. |
 
 ## Pricing and discount policy (decision required)
 
@@ -60,16 +62,18 @@ New invoices copy name, description, HSN, unit, and tax rate inside the same tra
 
 - Sale date must be a real `YYYY-MM-DD` calendar date.
 - Quantity, price, and discount use Decimal finite-number parsers (qty up to 3 dp, money 2 dp, discount 0–100%).
+- **Sales quantity** uses a sales-only parser (`_parse_sale_qty`): `1.2` / `1.25` / `1.234` are kept; `1.2345` is rejected. Shared `parse_qty()` is unchanged so purchases, POS, and product stock still round to 3 dp.
+- Zero selling price is allowed on the server and in `sales.js` (`price < 0` is rejected). Discount and GST formulas are unchanged (a zero line contributes zero GST and zero discount base).
 - Failed `/sales/add` re-renders customer, date, lines, qty, price, discount, and remarks. Qty inputs use `step="0.001"`. Confirm Save sets `dataset.busy` and disables submit.
 
 ## Files changed
 
-- `models/sales_model.py` — create validation, snapshots, transactional stock.
+- `models/sales_model.py` — create validation, snapshots, transactional stock; sales-only qty scale reject; zero price allowed.
 - `controllers/sales_controller.py` — form preservation; no traceback dump to the user.
 - `utils/ownership.py` — optional `require_active` on product and customer (default off for purchases/POS).
 - `utils/schema.py` — `ensure_sale_item_snapshots`, `ensure_customer_columns`, `sales.remarks`.
 - `templates/sales/sale_create.html` — posted values, fractional qty, `id="saleForm"`.
-- `static/js/sales.js` — duplicate-submit guard.
+- `static/js/sales.js` — duplicate-submit guard; allow zero price; reject qty with more than 3 dp.
 - `tests/test_sales.py` — dedicated regression suite.
 - `docs/sales/Sales_Add_Enhancement_Report.md` — this report.
 
@@ -85,7 +89,7 @@ export DB_HOST=127.0.0.1 DB_PORT=61064 DB_USER=db DB_PASSWORD=db DB_NAME=db
 
 **Results (5 December 2026, DDEV MariaDB `db` on `127.0.0.1:61064`):**
 
-- `tests/test_sales.py` — **14 passed**
-- Combined sales + totals + POS + purchases — **40 passed**
+- `tests/test_sales.py` — **17 passed**
+- Combined sales + totals + POS + purchases — **43 passed**
 
-Coverage in `test_sales.py` includes active/inactive/missing/cross-tenant products and customers; invalid dates and malformed IDs; duplicate IDs including alternate numeric forms; fractional qty; NaN/Infinity/negative/excessive values; staff price override and discount (current policy); snapshot vs master-data change; legacy COALESCE fallback; insufficient stock rollback and movement/on-hand reconciliation; Quick Add validation/CSRF/tenant isolation; form preservation after a failed submit.
+Coverage in `test_sales.py` includes active/inactive/missing/cross-tenant products and customers; invalid dates and malformed IDs; duplicate IDs including alternate numeric forms; qty with 1–3 dp and rejection of 4+ dp; zero-priced lines and negative prices; JS/HTML consistency for zero price and qty scale; NaN/Infinity/negative/excessive values; staff price override and discount (current policy); snapshot vs master-data change; legacy COALESCE fallback; insufficient stock rollback and movement/on-hand reconciliation; Quick Add validation/CSRF/tenant isolation; form preservation after a failed submit.

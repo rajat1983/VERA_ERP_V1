@@ -416,6 +416,15 @@ function calculateInvoiceTotal() {
 // ==========================================
 // Validate Before Submit
 // ==========================================
+function saleQtyHasExcessDecimals(raw) {
+    const text = String(raw || "").trim().replace(",", "");
+    const match = text.match(/\.(\d+)/);
+    if (!match) {
+        return false;
+    }
+    return match[1].replace(/0+$/, "").length > 3;
+}
+
 const saleForm = document.getElementById("saleForm") || document.querySelector("form");
 
 if (saleForm) {
@@ -437,17 +446,21 @@ if (saleForm) {
             const product =
                 row.querySelector("select[name='product_id[]']").value;
 
-            const qty =
-                parseFloat(row.querySelector(".qty").value) || 0;
-
-            const price =
-                parseFloat(row.querySelector(".price").value) || 0;
+            const qtyRaw = row.querySelector(".qty").value;
+            const priceRaw = row.querySelector(".price").value;
+            const qty = parseFloat(qtyRaw);
+            const price = parseFloat(priceRaw);
 
             if (!product) {
                 return;
             }
 
-            if (qty <= 0 || price <= 0) {
+            if (!isFinite(qty) || qty <= 0 || saleQtyHasExcessDecimals(qtyRaw)) {
+                incomplete = true;
+                return;
+            }
+
+            if (!isFinite(price) || price < 0) {
                 incomplete = true;
                 return;
             }

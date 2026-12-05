@@ -6,7 +6,7 @@ from db import get_db_connection
 from utils.dashboard_finance import unit_cost_on_invoice_edit
 from utils.expiry import parse_date
 from utils.ownership import require_customer, require_product
-from utils.product_validate import INT_MAX, parse_money, parse_qty
+from utils.product_validate import INT_MAX, QTY, QTY_MAX, parse_decimal, parse_money
 from utils.tenant import tid
 from utils.totals import calculate_document_totals
 
@@ -44,6 +44,21 @@ def _parse_sale_date(value):
     return parsed.isoformat()
 
 
+def _parse_sale_qty(value):
+    """Sales-only: reject more than 3 decimal places instead of rounding."""
+    qty = parse_decimal(value, "Quantity", required=True, places=None)
+    if qty < 0:
+        raise ValueError("Quantity cannot be negative.")
+    if qty != qty.quantize(QTY):
+        raise ValueError("Quantity cannot have more than 3 decimal places.")
+    qty = qty.quantize(QTY)
+    if qty <= 0:
+        raise ValueError("Quantity must be greater than zero.")
+    if qty > QTY_MAX:
+        raise ValueError("Quantity cannot exceed %s." % QTY_MAX)
+    return qty
+
+
 def _normalize_sale_items(items):
     normalized = []
     seen = set()
@@ -57,9 +72,7 @@ def _normalize_sale_items(items):
                 "Same product cannot be added more than once in the same invoice."
             )
         seen.add(product_id)
-        qty = parse_qty(item.get("qty"), "Quantity", required=True)
-        if qty <= 0:
-            raise ValueError("Quantity must be greater than zero.")
+        qty = _parse_sale_qty(item.get("qty"))
         price = parse_money(item.get("price"), "Price", required=True)
         normalized.append({"product_id": product_id, "qty": qty, "price": price})
     if not normalized:
