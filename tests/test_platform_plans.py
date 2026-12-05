@@ -26,6 +26,7 @@ from utils.test_db import assert_test_database
 
 PLATFORM_EMAIL = "platform-plans-test@vera.local"
 SHOP_CODE = "PLNTST"
+SHOP_CODE_B = "PLNTS2"
 PLAN_CODE = "Q12"
 
 
@@ -38,7 +39,10 @@ def _cleanup():
     conn = _conn()
     cur = conn.cursor()
     try:
-        cur.execute("SELECT id FROM tenants WHERE shop_code=%s", (SHOP_CODE,))
+        cur.execute(
+            "SELECT id FROM tenants WHERE shop_code IN (%s, %s)",
+            (SHOP_CODE, SHOP_CODE_B),
+        )
         ids = [row["id"] for row in cur.fetchall()]
         if ids:
             fmt = ",".join(["%s"] * len(ids))
@@ -61,7 +65,10 @@ def _cleanup():
                 )
                 if cur.fetchone()["c"]:
                     cur.execute(f"DELETE FROM `{table}` WHERE tenant_id IN ({fmt})", ids)
-            cur.execute("DELETE FROM tenants WHERE shop_code=%s", (SHOP_CODE,))
+            cur.execute(
+                "DELETE FROM tenants WHERE shop_code IN (%s, %s)",
+                (SHOP_CODE, SHOP_CODE_B),
+            )
         cur.execute("DELETE FROM platform_users WHERE email=%s", (PLATFORM_EMAIL,))
         cur.execute("DELETE FROM platform_orders WHERE gateway_order_id LIKE 'order_plan_test%%'")
         conn.commit()
@@ -373,6 +380,241 @@ def test_payment_quote_survives_plan_edit(env):
         source="test",
     )
     assert dup["duplicate"] is True
+
+
+def test_backfill_null_purchased_terms_and_idempotency(env):
+    from datetime import date, timedelta
+
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO subscriptions (tenant_id, plan_id, status, starts_on, ends_on, grace_days)
+            VALUES (%s, %s, 'active', %s, %s, 7)
+            """,
+            (tenant["id"], plan["id"], date.today(), date.today() + timedelta(days=int(plan["duration_days"]))),
+        )
+        conn.commit()
+        cur.execute(
+            """
+            SELECT purchased_max_users FROM subscriptions WHERE tenant_id=%s
+            """,
+            (tenant["id"],),
+        )
+        raw = cur.fetchone()
+        assert raw["purchased_max_users"] is None
+    finally:
+        cur.close()
+        conn.close()
+    subscription_model.backfill_purchased_terms()
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT purchased_max_users, purchased_duration_days, purchased_price_paise,
+                   purchased_allow_pos, purchased_allow_production, purchased_allow_services
+            FROM subscriptions WHERE tenant_id=%s
+            """,
+            (tenant["id"],),
+        )
+        filled = cur.fetchone()
+        assert int(filled["purchased_max_users"]) == int(plan["max_users"])
+        assert int(filled["purchased_duration_days"]) == int(plan["duration_days"])
+        assert int(filled["purchased_price_paise"]) == int(plan["price_paise"])
+        cur.execute(
+            "UPDATE subscriptions SET purchased_max_users=9 WHERE tenant_id=%s",
+            (tenant["id"],),
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    subscription_model.backfill_purchased_terms()
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT purchased_max_users, purchased_price_paise FROM subscriptions WHERE tenant_id=%s",
+            (tenant["id"],),
+        )
+        again = cur.fetchone()
+        assert int(again["purchased_max_users"]) == 9
+        assert int(again["purchased_price_paise"]) == int(plan["price_paise"])
+    finally:
+        cur.close()
+        conn.close()
+    subscription_model.update_plan(
+        plan["id"],
+        parse_plan_form(_payload(plan, max_users="2", allow_pos="", extra_user_price_rupees="1.00")),
+    )
+    access = subscription_model.access(tenant["id"])
+    assert int(access["included_users"]) == 9
+    assert bool(access["allow_pos"]) == bool(plan["allow_pos"])
+
+
+def test_payment_activation_recovers_after_apply_paid_failure(env, monkeypatch):
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_rec", tenant["id"], plan, ex, gst, total)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("activation failed")
+
+    monkeypatch.setattr(subscription_model, "apply_paid", boom)
+    with pytest.raises(ValueError, match="not active yet"):
+        platform_billing_model.fulfill(
+            tenant["id"], plan, "pay_plan_test_rec", "order_plan_test_rec", total, source="test"
+        )
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT COUNT(*) AS c, MIN(subscription_applied) AS applied FROM platform_payments WHERE gateway_payment_id=%s",
+            ("pay_plan_test_rec",),
+        )
+        row = cur.fetchone()
+        assert row["c"] == 1
+        assert int(row["applied"] or 0) == 0
+        cur.execute("SELECT status FROM subscriptions WHERE tenant_id=%s", (tenant["id"],))
+        sub = cur.fetchone()
+        assert sub is None or (sub.get("status") or "").lower() != "active"
+    finally:
+        cur.close()
+        conn.close()
+    monkeypatch.undo()
+    retry = platform_billing_model.fulfill(
+        tenant["id"], plan, "pay_plan_test_rec", "order_plan_test_rec", total, source="test"
+    )
+    assert retry["duplicate"] is True
+    assert retry["recovered"] is True
+    access = subscription_model.access(tenant["id"])
+    assert access["status"] == "active"
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM platform_invoices WHERE tenant_id=%s",
+            (tenant["id"],),
+        )
+        assert cur.fetchone()["c"] == 1
+        cur.execute(
+            "SELECT COUNT(*) AS c, MAX(subscription_applied) AS applied FROM platform_payments WHERE gateway_payment_id=%s",
+            ("pay_plan_test_rec",),
+        )
+        paid = cur.fetchone()
+        assert paid["c"] == 1
+        assert int(paid["applied"]) == 1
+    finally:
+        cur.close()
+        conn.close()
+
+
+def test_concurrent_fulfill_does_not_duplicate_invoice(env):
+    import threading
+
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_conc", tenant["id"], plan, ex, gst, total)
+    results = []
+    errors = []
+
+    def worker():
+        try:
+            results.append(
+                platform_billing_model.fulfill(
+                    tenant["id"],
+                    plan,
+                    "pay_plan_test_conc",
+                    "order_plan_test_conc",
+                    total,
+                    source="test",
+                )
+            )
+        except Exception as exc:
+            errors.append(str(exc))
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert not errors
+    assert len(results) == 2
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT COUNT(*) AS c FROM platform_invoices WHERE tenant_id=%s", (tenant["id"],))
+        assert cur.fetchone()["c"] == 1
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM platform_payments WHERE gateway_payment_id=%s",
+            ("pay_plan_test_conc",),
+        )
+        assert cur.fetchone()["c"] == 1
+    finally:
+        cur.close()
+        conn.close()
+    access = subscription_model.access(tenant["id"])
+    assert access["status"] == "active"
+
+
+def test_exact_under_and_over_payment(env):
+    plan = env["plan"]
+    tenant = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_amt", tenant["id"], plan, ex, gst, total)
+    with pytest.raises(ValueError, match="does not match the order total"):
+        platform_billing_model.fulfill(
+            tenant["id"], plan, "pay_under", "order_plan_test_amt", total - 1, source="test"
+        )
+    with pytest.raises(ValueError, match="does not match the order total"):
+        platform_billing_model.fulfill(
+            tenant["id"], plan, "pay_over", "order_plan_test_amt", total + 1, source="test"
+        )
+    ok = platform_billing_model.fulfill(
+        tenant["id"], plan, "pay_exact", "order_plan_test_amt", total, source="test"
+    )
+    assert ok["duplicate"] is False
+    assert ok["total_paise"] == total
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT amount_paise FROM platform_payments WHERE gateway_payment_id=%s",
+            ("pay_exact",),
+        )
+        assert int(cur.fetchone()["amount_paise"]) == total
+        cur.execute("SELECT COUNT(*) AS c FROM platform_payments WHERE tenant_id=%s", (tenant["id"],))
+        assert cur.fetchone()["c"] == 1
+    finally:
+        cur.close()
+        conn.close()
+
+
+def test_cross_tenant_order_rejected(env):
+    plan = env["plan"]
+    tenant_a = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    tenant_b = tenant_model.create_tenant("Plan Shop B", shop_code=SHOP_CODE_B)
+    ex, gst, total = quote_plan(plan)
+    platform_billing_model.record_order("order_plan_test_x", tenant_a["id"], plan, ex, gst, total)
+    with pytest.raises(ValueError, match="does not belong"):
+        platform_billing_model.fulfill(
+            tenant_b["id"], plan, "pay_x", "order_plan_test_x", total, source="test"
+        )
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT COUNT(*) AS c FROM platform_payments WHERE gateway_payment_id=%s", ("pay_x",))
+        assert cur.fetchone()["c"] == 0
+    finally:
+        cur.close()
+        conn.close()
 
 
 def test_tenant_access_and_csrf(env):

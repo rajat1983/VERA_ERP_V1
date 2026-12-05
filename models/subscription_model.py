@@ -112,10 +112,65 @@ _SUBSCRIPTION_SELECT = """
 """
 
 
+def backfill_purchased_terms_on_cursor(cur):
+    """Copy current catalog terms onto existing non-pending subscriptions.
+
+    Only fills NULL purchased_* columns. Pending rows stay NULL until activation.
+    Safe to run more than once.
+    """
+    cur.execute(
+        """
+        SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME='subscriptions'
+          AND COLUMN_NAME='purchased_max_users'
+        """
+    )
+    if not cur.fetchone()["c"]:
+        return 0
+    cur.execute(
+        """
+        UPDATE subscriptions s
+        INNER JOIN subscription_plans p ON p.id = s.plan_id
+        SET
+            s.purchased_max_users = IFNULL(s.purchased_max_users, p.max_users),
+            s.purchased_duration_days = IFNULL(s.purchased_duration_days, p.duration_days),
+            s.purchased_price_paise = IFNULL(s.purchased_price_paise, p.price_paise),
+            s.purchased_gst_rate = IFNULL(s.purchased_gst_rate, p.gst_rate),
+            s.purchased_extra_user_price_paise = IFNULL(
+                s.purchased_extra_user_price_paise, p.extra_user_price_paise
+            ),
+            s.purchased_allow_pos = IFNULL(s.purchased_allow_pos, p.allow_pos),
+            s.purchased_allow_production = IFNULL(
+                s.purchased_allow_production, p.allow_production
+            ),
+            s.purchased_allow_services = IFNULL(s.purchased_allow_services, p.allow_services)
+        WHERE LOWER(IFNULL(s.status, '')) <> 'pending'
+        """
+    )
+    return cur.rowcount
+
+
+def backfill_purchased_terms():
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        changed = backfill_purchased_terms_on_cursor(cur)
+        conn.commit()
+        return changed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
 def update_plan(plan_id, payload):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
+        backfill_purchased_terms_on_cursor(cur)
         cur.execute("SELECT id, code FROM subscription_plans WHERE id=%s", (plan_id,))
         row = cur.fetchone()
         if not row:

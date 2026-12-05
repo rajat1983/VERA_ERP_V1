@@ -1,8 +1,13 @@
+import logging
 from datetime import datetime
+
+from pymysql.err import IntegrityError
 
 from db import get_db_connection
 from models import subscription_model
 from utils.razorpay import quote_plan
+
+logger = logging.getLogger(__name__)
 
 
 def _next_invoice_no(cur):
@@ -121,68 +126,270 @@ def _terms_from_quote(quote, plan):
     return plan
 
 
+def _payment_lock_name(payment_id):
+    return ("vera_pf_" + str(payment_id))[:64]
+
+
+def _has_payment_applied_col(cur):
+    cur.execute(
+        """
+        SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME='platform_payments'
+          AND COLUMN_NAME='subscription_applied'
+        """
+    )
+    return cur.fetchone()["c"] > 0
+
+
+def _load_payment(cur, payment_id):
+    cur.execute(
+        """
+        SELECT p.id, p.invoice_id, p.tenant_id, p.gateway_order_id, p.amount_paise,
+               IFNULL(p.subscription_applied, 1) AS subscription_applied,
+               i.invoice_no
+        FROM platform_payments p
+        LEFT JOIN platform_invoices i ON i.id = p.invoice_id
+        WHERE p.gateway_payment_id=%s
+        LIMIT 1
+        """,
+        (payment_id,),
+    )
+    return cur.fetchone()
+
+
+def _mark_subscription_applied(cur, payment_row_id):
+    if not payment_row_id:
+        return
+    if not _has_payment_applied_col(cur):
+        return
+    cur.execute(
+        "UPDATE platform_payments SET subscription_applied=1 WHERE id=%s",
+        (payment_row_id,),
+    )
+
+
+def _activation_event_exists(cur, tenant_id, payment_id):
+    cur.execute(
+        """
+        SELECT id FROM subscription_events
+        WHERE tenant_id=%s AND notes LIKE %s
+        LIMIT 1
+        """,
+        (tenant_id, "%" + str(payment_id)[-80:]),
+    )
+    return cur.fetchone() is not None
+
+
+def _next_invoice_no_unlocked(cur):
+    year = datetime.now().strftime("%Y")
+    cur.execute(
+        """
+        SELECT invoice_no FROM platform_invoices
+        WHERE invoice_no LIKE %s
+        ORDER BY invoice_no DESC
+        LIMIT 1
+        """,
+        (f"PL{year}%",),
+    )
+    row = cur.fetchone()
+    seq = int(str(row["invoice_no"])[-5:]) + 1 if row and row["invoice_no"] else 1
+    return f"PL{year}{seq:05d}"
+
+
 def fulfill(tenant_id, plan, payment_id, order_id, amount_paise, source="razorpay"):
     if not payment_id:
         raise ValueError("Missing payment id.")
+    try:
+        tenant_id = int(tenant_id)
+    except (TypeError, ValueError):
+        raise ValueError("Shop is required.") from None
     quote = get_order(order_id)
     if quote:
+        if int(quote["tenant_id"]) != tenant_id:
+            raise ValueError("Payment does not belong to this shop.")
         ex = int(quote["amount_ex_paise"])
         gst = int(quote["gst_paise"])
         total = int(quote["total_paise"])
         gst_rate = quote["gst_rate"]
         plan_id = int(quote["plan_id"])
-        tenant_id = int(quote["tenant_id"])
+        paid = int(amount_paise or 0)
+        if paid != total:
+            raise ValueError("Paid amount does not match the order total.")
     else:
+        # Legacy checkout: no platform_orders row. Amount is checked against the
+        # live catalog quote. A plan edit after that checkout can still change
+        # the expected total; tenant is taken from the caller, not a stored order.
+        if not plan:
+            raise ValueError("Plan not found.")
         ex, gst, total = quote_plan(plan)
         gst_rate = plan["gst_rate"]
         plan_id = plan["id"]
+        paid = int(amount_paise or 0)
+        if paid != total:
+            raise ValueError("Paid amount does not match the plan total.")
     conn = get_db_connection()
     cur = conn.cursor()
-    lock_name = None
+    pay_lock = _payment_lock_name(payment_id)
+    pay_locked = False
+    invoice_no = None
+    invoice_id = None
+    payment_row_id = None
+    recovered = False
+    duplicate = False
     try:
-        cur.execute(
-            "SELECT id, invoice_id FROM platform_payments WHERE gateway_payment_id=%s",
-            (payment_id,),
-        )
-        existing = cur.fetchone()
+        cur.execute("SELECT GET_LOCK(%s, 10) AS locked", (pay_lock,))
+        lock = cur.fetchone()
+        if not lock or not int(lock["locked"]):
+            raise ValueError("Could not record this payment. Try again.")
+        pay_locked = True
+        existing = _load_payment(cur, payment_id)
         if existing:
-            return {"duplicate": True, "invoice_id": existing.get("invoice_id")}
-        if int(amount_paise or 0) < total:
-            raise ValueError("Paid amount is less than the quoted plan total.")
-        invoice_no, lock_name = _next_invoice_no(cur)
-        cur.execute(
-            """
-            INSERT INTO platform_invoices
-            (tenant_id, invoice_no, plan_id, amount_ex_paise, gst_paise, total_paise, gst_rate)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            """,
-            (tenant_id, invoice_no, plan_id, ex, gst, total, gst_rate),
-        )
-        invoice_id = cur.lastrowid
-        cur.execute(
-            """
-            INSERT INTO platform_payments
-            (tenant_id, invoice_id, gateway, gateway_order_id, gateway_payment_id, amount_paise, status)
-            VALUES (%s, %s, %s, %s, %s, %s, 'captured')
-            """,
-            (tenant_id, invoice_id, source, order_id, payment_id, total),
-        )
-        conn.commit()
+            duplicate = True
+            invoice_id = existing.get("invoice_id")
+            invoice_no = existing.get("invoice_no")
+            payment_row_id = existing["id"]
+            if int(existing.get("subscription_applied") or 0):
+                return {
+                    "duplicate": True,
+                    "invoice_id": invoice_id,
+                    "invoice_no": invoice_no,
+                    "total_paise": total,
+                    "recovered": False,
+                }
+            recovered = True
+        else:
+            inserted = False
+            last_integrity = None
+            for _ in range(8):
+                invoice_no = _next_invoice_no_unlocked(cur)
+                try:
+                    cur.execute(
+                        """
+                        INSERT INTO platform_invoices
+                        (tenant_id, invoice_no, plan_id, amount_ex_paise, gst_paise, total_paise, gst_rate)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (tenant_id, invoice_no, plan_id, ex, gst, total, gst_rate),
+                    )
+                    inserted = True
+                    break
+                except IntegrityError as exc:
+                    last_integrity = exc
+                    conn.rollback()
+                    existing = _load_payment(cur, payment_id)
+                    if existing:
+                        break
+            if not inserted:
+                existing = _load_payment(cur, payment_id)
+                if existing:
+                    duplicate = True
+                    invoice_id = existing.get("invoice_id")
+                    invoice_no = existing.get("invoice_no")
+                    payment_row_id = existing["id"]
+                    recovered = not int(existing.get("subscription_applied") or 0)
+                    if not recovered:
+                        return {
+                            "duplicate": True,
+                            "invoice_id": invoice_id,
+                            "invoice_no": invoice_no,
+                            "total_paise": total,
+                            "recovered": False,
+                        }
+                else:
+                    raise ValueError("Could not allocate a platform invoice number.") from last_integrity
+            else:
+                invoice_id = cur.lastrowid
+                applied_col = _has_payment_applied_col(cur)
+                if applied_col:
+                    cur.execute(
+                        """
+                        INSERT INTO platform_payments
+                        (tenant_id, invoice_id, gateway, gateway_order_id, gateway_payment_id,
+                         amount_paise, status, subscription_applied)
+                        VALUES (%s, %s, %s, %s, %s, %s, 'captured', 0)
+                        """,
+                        (tenant_id, invoice_id, source, order_id, payment_id, paid),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO platform_payments
+                        (tenant_id, invoice_id, gateway, gateway_order_id, gateway_payment_id,
+                         amount_paise, status)
+                        VALUES (%s, %s, %s, %s, %s, %s, 'captured')
+                        """,
+                        (tenant_id, invoice_id, source, order_id, payment_id, paid),
+                    )
+                payment_row_id = cur.lastrowid
+            conn.commit()
+
+        if not duplicate or recovered:
+            if not _activation_event_exists(cur, tenant_id, payment_id):
+                try:
+                    subscription_model.apply_paid(
+                        tenant_id,
+                        plan_id,
+                        note=f"{source} {payment_id}",
+                        quote=_terms_from_quote(quote, plan),
+                    )
+                except Exception:
+                    logger.exception("Subscription activation failed after payment %s", payment_id)
+                    raise ValueError(
+                        "Payment was recorded. Subscription is not active yet. Retry."
+                    ) from None
+            _mark_subscription_applied(cur, payment_row_id)
+            conn.commit()
+        return {
+            "duplicate": duplicate,
+            "invoice_id": invoice_id,
+            "invoice_no": invoice_no,
+            "total_paise": total,
+            "recovered": recovered,
+        }
+    except IntegrityError:
+        conn.rollback()
+        existing = _load_payment(cur, payment_id)
+        if existing and int(existing.get("subscription_applied") or 0):
+            return {
+                "duplicate": True,
+                "invoice_id": existing.get("invoice_id"),
+                "invoice_no": existing.get("invoice_no"),
+                "total_paise": total,
+                "recovered": False,
+            }
+        if existing:
+            if not _activation_event_exists(cur, tenant_id, payment_id):
+                try:
+                    subscription_model.apply_paid(
+                        tenant_id,
+                        plan_id,
+                        note=f"{source} {payment_id}",
+                        quote=_terms_from_quote(quote, plan),
+                    )
+                except Exception:
+                    logger.exception("Subscription activation failed after payment %s", payment_id)
+                    raise ValueError(
+                        "Payment was recorded. Subscription is not active yet. Retry."
+                    ) from None
+            _mark_subscription_applied(cur, existing["id"])
+            conn.commit()
+            return {
+                "duplicate": True,
+                "invoice_id": existing.get("invoice_id"),
+                "invoice_no": existing.get("invoice_no"),
+                "total_paise": total,
+                "recovered": True,
+            }
+        raise
     except Exception:
         conn.rollback()
         raise
     finally:
-        if lock_name:
+        if pay_locked:
             try:
-                cur.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
+                cur.execute("SELECT RELEASE_LOCK(%s)", (pay_lock,))
             except Exception:
-                pass
+                logger.exception("Could not release payment lock.")
         cur.close()
         conn.close()
-    subscription_model.apply_paid(
-        tenant_id,
-        plan_id,
-        note=f"{source} {payment_id}",
-        quote=_terms_from_quote(quote, plan),
-    )
-    return {"duplicate": False, "invoice_no": invoice_no, "invoice_id": invoice_id, "total_paise": total}

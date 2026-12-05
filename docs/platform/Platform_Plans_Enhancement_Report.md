@@ -1,7 +1,7 @@
 # Platform Plans Enhancement Report
 
 **Branch:** `VERA_ERP_V4`  
-**Date:** 5 Dec 2026  
+**Date:** 6 Dec 2026  
 **Scope:** `/platform/plans`, `/platform/plans/<id>`, purchased subscription terms, Razorpay order quotes. Activation, grace, expiry, and webhook signature checks are unchanged in behaviour except that paid periods keep the quoted terms.
 
 ## Findings
@@ -39,7 +39,14 @@ Applied by existing `ensure_schema()` / `_ensure_billing()`:
 | `subscriptions.purchased_allow_services` | TINYINT NULL |
 | `platform_orders` | New table keyed by `gateway_order_id` |
 
-No plan rows deleted. Historical `platform_invoices` / `platform_payments` are not rewritten. NULL purchased columns keep previous “read live plan” behaviour until the next activate/extend.
+No plan rows deleted. Historical `platform_invoices` / `platform_payments` are not rewritten.
+
+**Follow-up (6 Dec 2026):**
+
+| Object | Change |
+| --- | --- |
+| `backfill_purchased_terms()` | Idempotent `UPDATE … IFNULL(purchased_*, plan.*)` for non-pending subscriptions. Runs in `ensure_schema` and again immediately before `update_plan`. Does not overwrite populated purchased values. Pending rows stay NULL. |
+| `platform_payments.subscription_applied` | TINYINT NOT NULL DEFAULT **1** so existing captured payments are treated as already applied. New inserts use `0` until activation succeeds. |
 
 ## Files changed
 
@@ -48,8 +55,8 @@ No plan rows deleted. Historical `platform_invoices` / `platform_payments` are n
 | `utils/plan_validate.py` | Parse/validate plan form; paise conversion |
 | `utils/schema.py` | Purchased columns; `platform_orders` |
 | `utils/razorpay.py` | Decimal GST quote |
-| `models/subscription_model.py` | Snapshot terms; safe `update_plan` |
-| `models/platform_billing_model.py` | Record/get order; quote-based `fulfill` |
+| `models/subscription_model.py` | Snapshot terms; safe `update_plan`; purchased-term backfill |
+| `models/platform_billing_model.py` | Record/get order; quote-based `fulfill`; recoverable activation; exact amount |
 | `controllers/platform_controller.py` | Validate, preserve form, audit |
 | `controllers/billing_controller.py` | Persist order; verify against quote |
 | `templates/platform/plan_form.html` | Form values, `step="0.01"` |
@@ -85,9 +92,33 @@ SECRET_KEY=ddev-local-only-not-for-production \
 
 `tests/test_platform_plans.py` coverage that passed: valid update and paise; unchanged save; blank/long name; invalid duration/GST/price/users; NaN/Infinity/overflow; extra-user price; form preservation; entitlement freeze then renewal; quote/invoice GST after plan edit; duplicate payment id; CSRF and platform session.
 
+## Follow-up fixes (6 Dec 2026)
+
+1. **Backfill.** Existing active/grace/expired/suspended subscriptions with NULL `purchased_*` are snapshotted from their current plan row before catalog edits. Idempotent; populated purchased values are left alone.
+2. **Fulfill recovery.** Invoice/payment commit with `subscription_applied=0`. `apply_paid` runs next. Failure leaves the payment and raises so Razorpay/verify can retry. A duplicate webhook with `subscription_applied=0` retries activation. If a subscription event already mentions the payment id, activation is not applied again (no double extend). `GET_LOCK` per payment id serializes concurrent deliveries. Unique `gateway_payment_id` prevents duplicate payments.
+3. **Exact amount.** Stored `platform_orders.total_paise` must equal the captured amount (under and over rejected). Quote tenant must match the caller. Amount written on the payment row is the captured amount.
+4. **Legacy orders.** If `platform_orders` has no row, amount is checked against the **live** `quote_plan()`. A catalog edit after that unpaid checkout can still change the expected total. Tenant is taken from the caller/notes, not a stored order. Checkout and webhook HMAC verification are unchanged.
+
+## Follow-up test results (executed)
+
+```bash
+DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db DB_USER=db DB_PASSWORD=db \
+SECRET_KEY=ddev-local-only-not-for-production \
+./venv/bin/python -m pytest tests/test_platform_plans.py tests/test_razorpay.py \
+  tests/test_entitlements.py tests/test_tenant_isolation.py::test_payment_fulfill_idempotent \
+  tests/test_tenant_isolation.py::test_subscription_gate tests/test_platform_overview.py \
+  tests/test_platform_shop_create.py -q --tb=short
+```
+
+**Result:** `39 passed in 18.42s`
+
+New coverage: NULL purchased backfill; backfill does not overwrite 9 seats; entitlements after catalog edit; payment stored when `apply_paid` fails; webhook-style retry activates once; concurrent fulfill one invoice/payment; exact amount; under/over rejected; cross-tenant order rejected.
+
 ## Remaining risks
 
-- Orders created before `platform_orders` existed still quote the **live** plan on verify/webhook (legacy fallback).
-- Super Admin “Activate / paid” without Razorpay snapshots **current** catalog terms (intentional renewal behaviour).
+- Legacy checkouts without `platform_orders` still quote the **live** plan. Documented; new checkouts persist a quote.
+- Super Admin “Activate / paid” without Razorpay snapshots **current** catalog terms (renewal).
 - Shop-level `subscriptions.extra_user_price_paise` override still wins over purchased extra-user list price.
 - Razorpay can still create a gateway order if `record_order` fails afterwards; checkout then returns 400 so the shop cannot pay an unquoted order.
+- `GET_LOCK` timeout (10s) returns a retry error rather than inserting a second payment.
+- Historical `platform_payments.subscription_applied` defaults to 1 so old rows are not re-activated on webhook replay.

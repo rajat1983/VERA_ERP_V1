@@ -27,6 +27,14 @@ def _cleanup():
             cur.execute(f"DELETE FROM subscription_events WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM platform_payments WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM platform_invoices WHERE tenant_id IN ({fmt})", ids)
+            cur.execute(
+                """
+                SELECT COUNT(*) AS c FROM information_schema.TABLES
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME='platform_orders'
+                """
+            )
+            if cur.fetchone()["c"]:
+                cur.execute(f"DELETE FROM platform_orders WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM subscriptions WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM products WHERE tenant_id IN ({fmt})", ids)
             cur.execute(f"DELETE FROM product_categories WHERE tenant_id IN ({fmt})", ids)
@@ -249,12 +257,15 @@ def test_payment_fulfill_idempotent(isolation):
     from models import platform_billing_model, subscription_model
 
     tenant_a, _tenant_b = isolation
+    from utils.razorpay import quote_plan
+
     plan = subscription_model.list_plans()[0]
+    _ex, _gst, total = quote_plan(plan)
     first = platform_billing_model.fulfill(
-        tenant_a["id"], plan, "pay_test_1", "order_test_1", 10**12, source="test"
+        tenant_a["id"], plan, "pay_test_1", "order_test_1", total, source="test"
     )
     second = platform_billing_model.fulfill(
-        tenant_a["id"], plan, "pay_test_1", "order_test_1", 10**12, source="test"
+        tenant_a["id"], plan, "pay_test_1", "order_test_1", total, source="test"
     )
     assert first["duplicate"] is False
     assert second["duplicate"] is True

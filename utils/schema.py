@@ -1545,6 +1545,9 @@ def _ensure_billing(cur):
             "purchased_allow_services",
             "purchased_allow_services TINYINT(1) DEFAULT NULL",
         )
+        from models.subscription_model import backfill_purchased_terms_on_cursor
+
+        backfill_purchased_terms_on_cursor(cur)
     if not _has_table(cur, "subscription_events"):
         cur.execute(
             """
@@ -1640,6 +1643,13 @@ def _ensure_billing(cur):
                 KEY idx_platform_payments_tenant (tenant_id)
             )
             """
+        )
+    if _has_table(cur, "platform_payments"):
+        _add_column(
+            cur,
+            "platform_payments",
+            "subscription_applied",
+            "subscription_applied TINYINT(1) NOT NULL DEFAULT 1",
         )
     seeds = (
         ("Q3", "3 months", 90, 300000),
