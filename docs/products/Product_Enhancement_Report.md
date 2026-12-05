@@ -57,14 +57,15 @@
 ## Test results
 
 ```
-DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest tests/test_products_catalogue.py -q
-..........                                                               [100%]
-10 passed in 1.05s
+DB_HOST=127.0.0.1 DB_PORT=61064 DB_NAME=db ./venv/bin/python -m pytest tests/test_products_catalogue.py tests/test_product_schema_uniques.py -q
+17 passed
 ```
 
-## Remaining limitations
+Full `tests/` with `--ignore=tests/test_isolation.py` (module-level `from app import app` needs `requests`, missing from the venv): **71 passed, 14 failed**. Failures: Flask app tests (`ModuleNotFoundError: requests`) and `test_schema_versions` tenant default. Product catalogue, schema unique, masters, and purchase quick-add tests pass.
 
-- Historical duplicate SKUs/barcodes inside a tenant still block the unique index until they are resolved manually.
-- Purchase lookup still includes inactive products so restocking existing inactive items is possible; sales and POS do not.
-- Inventory valuation uses current `cost_price`, not historical purchase lots (purchase workflow unchanged).
-- Product list still renders every page number when the catalogue is large.
+## Follow-up (final review)
+
+- `_duplicate_groups` ignores NULL unique-key columns so multiple empty barcodes no longer block `uq_products_tenant_barcode`.
+- Compact pagination window (ellipsis) keeps `q` and `limit`.
+- DECIMAL(12,2) / DECIMAL(12,3) / INT upper bounds on product numbers.
+- Extra tests: schema unique NULL vs duplicate barcodes, CSV barcode isolation, controller image lifecycle.

@@ -828,12 +828,21 @@ def _ensure_tenants(cur):
 
 
 def _duplicate_groups(cur, table, columns):
+    """Count duplicate groups that would violate a UNIQUE index.
+
+    MariaDB UNIQUE indexes allow multiple NULLs, but GROUP BY treats NULLs as
+    equal. Rows with a NULL in any indexed column are excluded so empty
+    barcodes do not block `uq_products_tenant_barcode`. Non-empty duplicates
+    are still counted.
+    """
     cols = ", ".join(f"`{c}`" for c in columns)
+    not_null = " AND ".join(f"`{c}` IS NOT NULL" for c in columns)
     cur.execute(
         f"""
         SELECT COUNT(*) AS c FROM (
             SELECT {cols}, COUNT(*) AS n
             FROM `{table}`
+            WHERE {not_null}
             GROUP BY {cols}
             HAVING n > 1
         ) d

@@ -10,7 +10,16 @@ from werkzeug.datastructures import FileStorage
 from db import get_db_connection
 from models import pos_model, product_model, tenant_model, vendor_model
 from utils.product_import import import_rows
-from utils.product_validate import parse_limit, parse_money, parse_page, parse_qty
+from utils.product_validate import (
+    MONEY_MAX,
+    QTY_MAX,
+    page_window,
+    parse_limit,
+    parse_money,
+    parse_page,
+    parse_qty,
+    parse_tax_rate,
+)
 from utils.test_db import assert_test_database
 from utils.uploads import delete_product_image, save_product_image
 
@@ -281,6 +290,20 @@ def test_parse_page_limit_and_money():
     with pytest.raises(ValueError):
         parse_money("nan", "cost")
     assert parse_qty("1.25", "qty") == Decimal("1.250")
+    with pytest.raises(ValueError, match="cannot exceed"):
+        parse_money(str(MONEY_MAX + 1), "Purchase price")
+    with pytest.raises(ValueError, match="cannot exceed"):
+        parse_qty(str(QTY_MAX + 1), "Stock quantity")
+    with pytest.raises(ValueError, match="cannot exceed"):
+        parse_tax_rate("100.01")
+    assert page_window(1, 5) == [1, 2, 3, 4, 5]
+    window = page_window(10, 40)
+    assert window[0] == 1
+    assert window[-1] == 40
+    assert None in window
+    assert 10 in window
+    assert 2 not in window
+    assert 39 not in window
 
 
 def test_two_tenant_isolation_and_kpis(shops):
@@ -464,6 +487,106 @@ def test_import_rejects_bad_values_keeps_fraction(shops):
         ctx.pop()
 
 
+def test_import_barcode_file_tenant_and_cross_tenant(shops):
+    tenant_a, tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        first = import_rows(
+            [
+                (
+                    2,
+                    {
+                        "name": "Barcoded A",
+                        "category": "CatA",
+                        "unit": "pcs",
+                        "product_type": "finished_goods",
+                        "cost_price": "1",
+                        "selling_price": "2",
+                        "sku": "BC-SKU-A",
+                        "barcode": "SHARED-BARCODE",
+                    },
+                )
+            ]
+        )
+        assert first["created"] == 1
+        in_file = import_rows(
+            [
+                (
+                    3,
+                    {
+                        "name": "File dup 1",
+                        "category": "CatA",
+                        "unit": "pcs",
+                        "product_type": "finished_goods",
+                        "cost_price": "1",
+                        "selling_price": "2",
+                        "sku": "BC-FILE-1",
+                        "barcode": "FILE-BC",
+                    },
+                ),
+                (
+                    4,
+                    {
+                        "name": "File dup 2",
+                        "category": "CatA",
+                        "unit": "pcs",
+                        "product_type": "finished_goods",
+                        "cost_price": "1",
+                        "selling_price": "2",
+                        "sku": "BC-FILE-2",
+                        "barcode": "FILE-BC",
+                    },
+                ),
+            ]
+        )
+        assert in_file["created"] == 1
+        assert any("Barcode" in err for err in in_file["errors"])
+        existing = import_rows(
+            [
+                (
+                    5,
+                    {
+                        "name": "Existing barcode",
+                        "category": "CatA",
+                        "unit": "pcs",
+                        "product_type": "finished_goods",
+                        "cost_price": "1",
+                        "selling_price": "2",
+                        "sku": "BC-SKU-B",
+                        "barcode": "SHARED-BARCODE",
+                    },
+                )
+            ]
+        )
+        assert existing["created"] == 0
+        assert any("Barcode" in err for err in existing["errors"])
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_b["id"])
+    try:
+        other = import_rows(
+            [
+                (
+                    2,
+                    {
+                        "name": "Tenant B same codes",
+                        "category": "CatB",
+                        "unit": "pcs",
+                        "product_type": "finished_goods",
+                        "cost_price": "1",
+                        "selling_price": "2",
+                        "sku": "BC-SKU-A",
+                        "barcode": "SHARED-BARCODE",
+                    },
+                )
+            ]
+        )
+        assert other["created"] == 1, other["errors"]
+    finally:
+        ctx.pop()
+
+
 def test_image_unique_names_and_cleanup(tmp_path, monkeypatch):
     static = tmp_path / "static"
     (static / "uploads" / "products").mkdir(parents=True)
@@ -532,3 +655,144 @@ def test_index_clamps_pagination_args():
     assert page == 1
     assert limit == 100
     assert offset == 0
+
+
+def _png_file():
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    return FileStorage(stream=io.BytesIO(png), filename="item.png", content_type="image/png")
+
+
+def _product_form(**extra):
+    data = {
+        "name": "Image Product",
+        "sku": extra.pop("sku", "IMG-SKU"),
+        "unit": "pcs",
+        "product_type": "finished_goods",
+        "status": "active",
+        "stock_qty": "1",
+        "reorder_level": "0",
+        "low_stock_threshold": "0",
+        "tax_rate": "0",
+        "cost_price": "0",
+        "selling_price": "0",
+    }
+    data.update(extra)
+    return data
+
+
+def test_add_deletes_image_when_save_fails(tmp_path, monkeypatch):
+    from controllers import product_controller as pc
+
+    static = tmp_path / "static"
+    (static / "uploads" / "products").mkdir(parents=True)
+    _app.static_folder = str(static)
+    monkeypatch.setattr(pc, "_require_product_write", lambda action: None)
+    monkeypatch.setattr(pc, "render_template", lambda *a, **k: "ok")
+    monkeypatch.setattr(pc, "flash", lambda *a, **k: None)
+    monkeypatch.setattr(pc.product_model, "get_vendors", lambda: [])
+    monkeypatch.setattr(pc.product_model, "generate_product_code", lambda: "IMG-SKU")
+    monkeypatch.setattr(
+        pc.product_model, "add_product", lambda data: (_ for _ in ()).throw(ValueError("save failed"))
+    )
+    form = _product_form()
+    form["image"] = _png_file()
+    ctx = _app.test_request_context("/products/add", method="POST", data=form)
+    ctx.push()
+    try:
+        session["tenant_id"] = 9
+        session["role"] = "admin"
+        g.tenant_id = 9
+        pc.add_product()
+        leftover = os.listdir(str(static / "uploads" / "products"))
+        assert leftover == []
+    finally:
+        ctx.pop()
+
+
+def test_edit_deletes_new_image_when_update_fails(tmp_path, monkeypatch):
+    from controllers import product_controller as pc
+
+    static = tmp_path / "static"
+    folder = static / "uploads" / "products"
+    folder.mkdir(parents=True)
+    old_name = "old.png"
+    (folder / old_name).write_bytes(b"old")
+    _app.static_folder = str(static)
+    monkeypatch.setattr(pc, "_require_product_write", lambda action: None)
+    monkeypatch.setattr(pc, "render_template", lambda *a, **k: "ok")
+    monkeypatch.setattr(pc, "flash", lambda *a, **k: None)
+    monkeypatch.setattr(pc.product_model, "get_vendors", lambda: [])
+    monkeypatch.setattr(
+        pc.product_model,
+        "get_product_by_id",
+        lambda pid: {
+            "id": pid,
+            "image": old_name,
+            "name": "Image Product",
+            "sku": "IMG-SKU",
+            "product_type": "finished_goods",
+        },
+    )
+    monkeypatch.setattr(
+        pc.product_model,
+        "update_product",
+        lambda pid, data: (_ for _ in ()).throw(ValueError("update failed")),
+    )
+    form = _product_form()
+    form["image"] = _png_file()
+    ctx = _app.test_request_context("/products/edit/1", method="POST", data=form)
+    ctx.push()
+    try:
+        session["tenant_id"] = 9
+        session["role"] = "admin"
+        g.tenant_id = 9
+        pc.edit_product(1)
+        names = os.listdir(str(folder))
+        assert names == [old_name]
+    finally:
+        ctx.pop()
+
+
+def test_edit_replaces_image_on_success(tmp_path, monkeypatch):
+    from controllers import product_controller as pc
+
+    static = tmp_path / "static"
+    folder = static / "uploads" / "products"
+    folder.mkdir(parents=True)
+    old_name = "old.png"
+    (folder / old_name).write_bytes(b"old")
+    _app.static_folder = str(static)
+    monkeypatch.setattr(pc, "_require_product_write", lambda action: None)
+    monkeypatch.setattr(pc, "flash", lambda *a, **k: None)
+    monkeypatch.setattr(pc, "redirect", lambda *a, **k: "redirected")
+    monkeypatch.setattr(pc, "url_for", lambda *a, **k: "/products")
+    monkeypatch.setattr(pc.product_model, "get_vendors", lambda: [])
+    monkeypatch.setattr(
+        pc.product_model,
+        "get_product_by_id",
+        lambda pid: {
+            "id": pid,
+            "image": old_name,
+            "name": "Image Product",
+            "sku": "IMG-SKU",
+            "product_type": "finished_goods",
+        },
+    )
+    monkeypatch.setattr(pc.product_model, "product_name_exists", lambda *a, **k: False)
+    monkeypatch.setattr(pc.product_model, "update_product", lambda pid, data: True)
+    form = _product_form()
+    form["image"] = _png_file()
+    ctx = _app.test_request_context("/products/edit/1", method="POST", data=form)
+    ctx.push()
+    try:
+        session["tenant_id"] = 9
+        session["role"] = "admin"
+        g.tenant_id = 9
+        result = pc.edit_product(1)
+        assert result == "redirected"
+        names = os.listdir(str(folder))
+        assert old_name not in names
+        assert len(names) == 1
+        assert names[0].endswith(".png")
+    finally:
+        ctx.pop()

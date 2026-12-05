@@ -16,7 +16,7 @@ from flask import (
 )
 from models import product_model
 from utils.product_import import import_rows, parse_upload, sample_csv_bytes
-from utils.product_validate import parse_limit, parse_page, validate_product_numbers
+from utils.product_validate import page_window, parse_limit, parse_page, validate_product_numbers
 from utils.uploads import delete_product_image, save_product_image
 
 product_bp = Blueprint("product", __name__)
@@ -67,6 +67,7 @@ def index():
         total=total,
         q=search,
         kpis=kpis,
+        page_numbers=page_window(page, total_pages),
     )
 
 

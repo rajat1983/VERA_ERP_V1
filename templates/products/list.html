@@ -584,7 +584,17 @@
 
                             <!-- Page Numbers -->
 
-                            {% for p in range(1, total_pages + 1) %}
+                            {% for p in page_numbers %}
+
+                            {% if p is none %}
+
+                            <li class="page-item disabled">
+
+                                <span class="page-link">&hellip;</span>
+
+                            </li>
+
+                            {% else %}
 
                             <li class="page-item {% if p == page %}active{% endif %}">
 
@@ -597,6 +607,8 @@
                                 </a>
 
                             </li>
+
+                            {% endif %}
 
                             {% endfor %}
 

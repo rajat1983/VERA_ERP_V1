@@ -5,6 +5,29 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 MONEY = Decimal("0.01")
 QTY = Decimal("0.001")
 ZERO = Decimal("0")
+# Match MariaDB column definitions on products.
+MONEY_MAX = Decimal("9999999999.99")  # DECIMAL(12,2)
+QTY_MAX = Decimal("999999999.999")  # DECIMAL(12,3)
+TAX_MAX = Decimal("100.00")  # business cap within DECIMAL(5,2)
+INT_MAX = 2147483647  # INT signed
+
+
+def page_window(page, total_pages, radius=2):
+    """Compact page list with None placeholders for ellipses."""
+    total_pages = max(int(total_pages or 1), 1)
+    page = min(max(int(page or 1), 1), total_pages)
+    if total_pages <= 7:
+        return list(range(1, total_pages + 1))
+    pages = [1]
+    start = max(2, page - radius)
+    end = min(total_pages - 1, page + radius)
+    if start > 2:
+        pages.append(None)
+    pages.extend(range(start, end + 1))
+    if end < total_pages - 1:
+        pages.append(None)
+    pages.append(total_pages)
+    return pages
 
 
 def _as_text(value):
@@ -38,6 +61,14 @@ def parse_decimal(value, field, required=False, default=None, places=None):
     return value
 
 
+def _reject_over_max(value, field, maximum):
+    if value is None:
+        return value
+    if value > maximum:
+        raise ValueError("%s cannot exceed %s." % (field, maximum))
+    return value
+
+
 def parse_money(value, field, required=False, default=ZERO, allow_none=False):
     if allow_none and _as_text(value) == "":
         return None
@@ -46,7 +77,7 @@ def parse_money(value, field, required=False, default=ZERO, allow_none=False):
         return None
     if amount < ZERO:
         raise ValueError("%s cannot be negative." % field)
-    return amount
+    return _reject_over_max(amount, field, MONEY_MAX)
 
 
 def parse_qty(value, field, required=False, default=ZERO):
@@ -55,7 +86,7 @@ def parse_qty(value, field, required=False, default=ZERO):
         qty = ZERO
     if qty < ZERO:
         raise ValueError("%s cannot be negative." % field)
-    return qty
+    return _reject_over_max(qty, field, QTY_MAX)
 
 
 def parse_nonneg_int(value, field, default=0):
@@ -65,13 +96,15 @@ def parse_nonneg_int(value, field, default=0):
     as_int = int(number)
     if as_int < 0:
         raise ValueError("%s cannot be negative." % field)
+    if as_int > INT_MAX:
+        raise ValueError("%s cannot exceed %s." % (field, INT_MAX))
     return as_int
 
 
 def parse_tax_rate(value, field="tax_rate"):
     rate = parse_money(value, field, default=ZERO)
-    if rate > Decimal("100"):
-        raise ValueError("%s cannot exceed 100." % field)
+    if rate > TAX_MAX:
+        raise ValueError("%s cannot exceed %s." % (field, TAX_MAX))
     return rate
 
 

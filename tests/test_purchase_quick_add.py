@@ -115,10 +115,16 @@ def test_product_quick_add_duplicate_and_search(shops):
     ctx = _app.test_request_context(
         "/api/products/quick-add",
         method="POST",
-        json={"name": name, "category": "General", "unit": "pcs"},
+        json={
+            "name": name,
+            "category": "General",
+            "unit": "pcs",
+            "product_type": "finished_goods",
+        },
     )
     ctx.push()
     session["tenant_id"] = tenant_a["id"]
+    session["role"] = "admin"
     g.tenant_id = tenant_a["id"]
     try:
         created = product_controller.api_quick_add_product()
