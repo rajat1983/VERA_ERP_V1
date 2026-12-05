@@ -33,6 +33,34 @@ def _add_column(cur, table, column, ddl):
         cur.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
+def _ensure_line_unit_cost(cur):
+    """Historical product cost on sale lines for accurate gross profit."""
+    if _has_table(cur, "sale_items"):
+        _add_column(cur, "sale_items", "unit_cost", "unit_cost DECIMAL(12,4) DEFAULT NULL")
+        if _has_table(cur, "products") and _has_column(cur, "sale_items", "tenant_id"):
+            cur.execute(
+                """
+                UPDATE sale_items si
+                INNER JOIN products p
+                    ON p.id = si.product_id AND p.tenant_id = si.tenant_id
+                SET si.unit_cost = p.cost_price
+                WHERE si.unit_cost IS NULL
+                """
+            )
+    if _has_table(cur, "pos_sale_items"):
+        _add_column(cur, "pos_sale_items", "unit_cost", "unit_cost DECIMAL(12,4) DEFAULT NULL")
+        if _has_table(cur, "products") and _has_column(cur, "pos_sale_items", "tenant_id"):
+            cur.execute(
+                """
+                UPDATE pos_sale_items psi
+                INNER JOIN products p
+                    ON p.id = psi.product_id AND p.tenant_id = psi.tenant_id
+                SET psi.unit_cost = p.cost_price
+                WHERE psi.unit_cost IS NULL AND psi.item_type = 'product'
+                """
+            )
+
+
 def _ensure_varchar(cur, table, column, length, default=None):
     """Widen ENUM/short VARCHAR so shop-defined values are not truncated (MySQL 1265)."""
     cur.execute(
@@ -178,6 +206,7 @@ def ensure_schema():
             _add_column(cur, "sales", "created_by", "created_by INT DEFAULT NULL")
             _ensure_status_varchar(cur, "sales", "sale_status", "Confirmed")
             _ensure_status_varchar(cur, "sales", "payment_status", "Pending")
+        _ensure_line_unit_cost(cur)
 
         if _has_table(cur, "purchases"):
             _add_column(cur, "purchases", "discount", "discount DECIMAL(10,2) NOT NULL DEFAULT 0")
@@ -357,7 +386,8 @@ def _ensure_pos(cur):
                 price DECIMAL(12,2) NOT NULL,
                 tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0,
                 line_total DECIMAL(12,2) NOT NULL,
-                line_gst DECIMAL(12,2) NOT NULL DEFAULT 0
+                line_gst DECIMAL(12,2) NOT NULL DEFAULT 0,
+                unit_cost DECIMAL(12,4) DEFAULT NULL
             )
             """
         )

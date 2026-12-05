@@ -6,6 +6,7 @@ ALLOWED_TEST_DATABASES = {
     "vera_erp",
     "vera_erp_test",
     "test_vera_erp",
+    "db",  # DDEV MariaDB database name
 }
 
 

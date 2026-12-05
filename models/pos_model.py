@@ -267,7 +267,7 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
                 continue
             cur.execute(
                 """
-                SELECT name, stock_qty, tax_rate, selling_price
+                SELECT name, stock_qty, tax_rate, selling_price, cost_price
                 FROM products WHERE id=%s AND tenant_id=%s FOR UPDATE
                 """,
                 (item["product_id"], tid()),
@@ -279,6 +279,7 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
                 raise ValueError(f"Insufficient stock for {product['name']}.")
             item["tax_rate"] = _num(product["tax_rate"])
             item["name"] = product["name"]
+            item["unit_cost"] = _num(product["cost_price"])
 
         totals = calculate_document_totals(prepared, percent)
         grand = totals["grand_total"]
@@ -318,8 +319,8 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
             cur.execute(
                 """
                 INSERT INTO pos_sale_items
-                (tenant_id, pos_sale_id, product_id, item_type, name, qty, price, tax_rate, line_total, line_gst)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (tenant_id, pos_sale_id, product_id, item_type, name, qty, price, tax_rate, line_total, line_gst, unit_cost)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     tid(),
@@ -332,6 +333,7 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
                     item["tax_rate"],
                     item["line_total"],
                     item["line_gst"],
+                    item.get("unit_cost") if item.get("item_type") == "product" else None,
                 ),
             )
             if item["item_type"] == "product" and item["product_id"]:

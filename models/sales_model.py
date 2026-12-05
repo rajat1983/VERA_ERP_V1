@@ -149,11 +149,12 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
                 )
 
             cur.execute(
-                "SELECT tax_rate FROM products WHERE id=%s AND tenant_id=%s",
+                "SELECT tax_rate, cost_price FROM products WHERE id=%s AND tenant_id=%s",
                 (item["product_id"], tid()),
             )
             prod = cur.fetchone()
             item["tax_rate"] = float(prod["tax_rate"] if prod else 0)
+            item["unit_cost"] = float(prod["cost_price"] if prod and prod["cost_price"] is not None else 0)
 
         totals = calculate_document_totals(items, discount)
 
@@ -216,16 +217,18 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
                     product_id,
                     qty,
                     price,
-                    line_total
+                    line_total,
+                    unit_cost
                 )
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
             """, (
                 tid(),
                 sale_id,
                 item["product_id"],
                 item["qty"],
                 item["price"],
-                line_total
+                line_total,
+                item.get("unit_cost"),
             ))
 
             # ------------------------------------------
@@ -420,11 +423,12 @@ def update_sale(sale_id, customer_id, discount, items):
 
         for item in items:
             cur.execute(
-                "SELECT tax_rate FROM products WHERE id=%s AND tenant_id=%s",
+                "SELECT tax_rate, cost_price FROM products WHERE id=%s AND tenant_id=%s",
                 (item["product_id"], tid()),
             )
             prod = cur.fetchone()
             item["tax_rate"] = float(prod["tax_rate"] if prod else 0)
+            item["unit_cost"] = float(prod["cost_price"] if prod and prod["cost_price"] is not None else 0)
 
         totals = calculate_document_totals(items, discount)
 
@@ -575,16 +579,18 @@ def update_sale(sale_id, customer_id, discount, items):
                     product_id,
                     qty,
                     price,
-                    line_total
+                    line_total,
+                    unit_cost
                 )
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
             """, (
                 tid(),
                 sale_id,
                 item["product_id"],
                 item["qty"],
                 item["price"],
-                item["line_total"]
+                item["line_total"],
+                item.get("unit_cost"),
             ))
 
             # Stock Movement - New Sale Quantity
