@@ -16,6 +16,50 @@ def _grace_days(cur, override=None):
         return 7
 
 
+def overview_counts():
+    """Subscription status snapshot for the platform overview. Does not change rows or money."""
+    counts = {
+        "pending": 0,
+        "active": 0,
+        "grace": 0,
+        "expired": 0,
+        "suspended": 0,
+        "cancelled": 0,
+        "none": 0,
+    }
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT COUNT(*) AS c FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME='subscriptions'
+            """
+        )
+        if not cur.fetchone()["c"]:
+            return counts
+        cur.execute("SELECT status, ends_on, grace_days FROM subscriptions")
+        for row in cur.fetchall() or []:
+            stored = (row.get("status") or "pending").strip().lower()
+            status, _allowed = evaluate_status(stored, row.get("ends_on"), row.get("grace_days"))
+            if status not in counts:
+                counts[status] = 0
+            counts[status] += 1
+        cur.execute(
+            """
+            SELECT COUNT(*) AS c
+            FROM tenants t
+            LEFT JOIN subscriptions s ON s.tenant_id = t.id
+            WHERE s.id IS NULL
+            """
+        )
+        counts["none"] = int((cur.fetchone() or {}).get("c") or 0)
+        return counts
+    finally:
+        cur.close()
+        conn.close()
+
+
 def list_plans(public_only=False, include_inactive=False):
     conn = get_db_connection()
     cur = conn.cursor()

@@ -643,8 +643,27 @@ html {
   white-space: nowrap;
 }
 
-.platform-user a {
+.platform-user a,
+.platform-logout {
   color: #93c5fd !important;
+}
+
+.platform-logout-form {
+  display: inline;
+  margin: 0;
+}
+
+.platform-logout {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.platform-logout:hover {
+  color: #ffffff !important;
 }
 
 .platform-main {

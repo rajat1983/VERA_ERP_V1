@@ -40,4 +40,60 @@
     </div>
   </div>
 </div>
+<div class="row g-2 mt-1">
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="page-card">
+      <div class="page-card-title">Plan pending</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1">{{ subscriptions.pending }}</div>
+        <div class="text-muted small mt-1">Waiting activation</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="page-card">
+      <div class="page-card-title">Plan active</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1 text-success">{{ subscriptions.active }}</div>
+        <div class="text-muted small mt-1">In paid period</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="page-card">
+      <div class="page-card-title">Grace</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1">{{ subscriptions.grace }}</div>
+        <div class="text-muted small mt-1">Ended, still open</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="page-card">
+      <div class="page-card-title">Expired</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1">{{ subscriptions.expired }}</div>
+        <div class="text-muted small mt-1">Access blocked by plan</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="page-card">
+      <div class="page-card-title">Plan suspended</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1">{{ subscriptions.suspended }}</div>
+        <div class="text-muted small mt-1">Held by Super Admin</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-4 col-xl-2">
+    <div class="page-card">
+      <div class="page-card-title">No plan</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1">{{ subscriptions.none }}</div>
+        <div class="text-muted small mt-1">Shop has no subscription row</div>
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}

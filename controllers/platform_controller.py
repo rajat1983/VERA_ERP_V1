@@ -26,7 +26,7 @@ def login():
     return render_template("platform/login.html")
 
 
-@platform_bp.route("/logout")
+@platform_bp.route("/logout", methods=["POST"])
 def logout():
     write_audit("LOGOUT", "platform", "user", session.get("platform_user_id"))
     session.clear()
@@ -36,7 +36,11 @@ def logout():
 
 @platform_bp.route("/")
 def home():
-    return render_template("platform/home.html", counts=tenant_model.counts())
+    return render_template(
+        "platform/home.html",
+        counts=tenant_model.counts(),
+        subscriptions=subscription_model.overview_counts(),
+    )
 
 
 @platform_bp.route("/shops")
