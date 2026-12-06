@@ -29,6 +29,26 @@ def _render_form(mode, values, service_id=None):
     )
 
 
+@service_bp.route("/services/name-available")
+def name_available():
+    name = (request.args.get("name") or "").strip()
+    exclude = request.args.get("exclude")
+    exclude_id = None
+    if exclude not in (None, ""):
+        try:
+            exclude_id = int(exclude)
+        except (TypeError, ValueError):
+            exclude_id = None
+    if not name:
+        return jsonify(available=False, error="Name is required.")
+    if len(name) > service_model.NAME_MAX:
+        return jsonify(available=False, error="Name is too long.")
+    taken = service_model.name_exists(name, exclude_id=exclude_id)
+    if taken:
+        return jsonify(available=False, error="A service with this name already exists.")
+    return jsonify(available=True)
+
+
 @service_bp.route("/services/categories")
 def categories():
     q = request.args.get("q", "")

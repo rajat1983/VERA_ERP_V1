@@ -299,6 +299,89 @@ def test_category_quick_add_duplicate_and_length(shops):
         ctx.pop()
 
 
+def test_name_available_is_tenant_scoped_and_form_keeps_fields(shops, monkeypatch):
+    from app import app
+
+    tenant_a, tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        service_model.add_service("Taken Name", "Docs", "page", "4.00", 1)
+    finally:
+        ctx.pop()
+    monkeypatch.setattr(
+        "models.subscription_model.access",
+        lambda _tid: {
+            "allowed": True,
+            "status": "active",
+            "tenant_status": "active",
+            "allow_pos": True,
+            "allow_production": True,
+            "allow_services": True,
+        },
+    )
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT id FROM roles WHERE name='admin' LIMIT 1")
+        rid = cur.fetchone()["id"]
+        for tenant, username in ((tenant_a, "svcform_a"), (tenant_b, "svcform_b")):
+            cur.execute(
+                """
+                INSERT INTO users (tenant_id, username, password_hash, role_id, is_active, status, email)
+                VALUES (%s, %s, %s, %s, 1, 'active', %s)
+                """,
+                (tenant["id"], username, generate_password_hash("secret12"), rid, username + "@vera.local"),
+            )
+        conn.commit()
+        cur.execute("SELECT id FROM users WHERE username='svcform_a'")
+        uid_a = cur.fetchone()["id"]
+        cur.execute("SELECT id FROM users WHERE username='svcform_b'")
+        uid_b = cur.fetchone()["id"]
+    finally:
+        cur.close()
+        conn.close()
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["tenant_id"] = tenant_b["id"]
+        sess["user_id"] = uid_b
+        sess["role"] = "admin"
+        sess["_csrf"] = "tok"
+        sess["_last_seen"] = time.time()
+    other = client.get("/services/name-available?name=Taken%20Name")
+    assert other.status_code == 200
+    assert other.get_json()["available"] is True
+    with client.session_transaction() as sess:
+        sess["tenant_id"] = tenant_a["id"]
+        sess["user_id"] = uid_a
+        sess["role"] = "admin"
+        sess["_csrf"] = "tok"
+        sess["_last_seen"] = time.time()
+    taken = client.get("/services/name-available?name=taken%20name")
+    assert taken.get_json()["available"] is False
+    page = client.get("/services/add")
+    html = page.get_data(as_text=True)
+    assert 'id="serviceForm"' in html
+    assert 'id="price_prefix"' in html
+    bad = client.post(
+        "/services/add",
+        data={
+            "csrf_token": "tok",
+            "name": "Taken Name",
+            "category": "Docs",
+            "unit": "page",
+            "price": "1.00",
+            "is_active": "1",
+            "action": "create",
+        },
+        follow_redirects=False,
+    )
+    body = bad.get_data(as_text=True)
+    assert bad.status_code == 200
+    assert "already exists" in body
+    assert 'value="Taken Name"' in body
+    assert 'value="1.00"' in body or 'value="1"' in body
+
+
 def test_quick_add_csrf_required(shops, monkeypatch):
     from app import app
 

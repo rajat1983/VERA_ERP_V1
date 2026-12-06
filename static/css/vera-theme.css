@@ -580,6 +580,77 @@ html {
   color: var(--vera-primary);
 }
 
+.service-form {
+  max-width: 880px;
+}
+
+.service-form .service-section {
+  padding-bottom: 4px;
+}
+
+.service-form .service-section + .service-section {
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--vera-border);
+}
+
+.service-form .service-kicker {
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vera-muted);
+  margin-bottom: 12px;
+}
+
+.service-form .form-label {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.service-form .field-error {
+  color: #b91c1c;
+  font-size: 0.82rem;
+  margin-top: 4px;
+}
+
+.service-form .is-invalid {
+  border-color: #dc2626;
+}
+
+.service-form .input-group-text {
+  background: #f9fafb;
+  color: var(--vera-text);
+  font-weight: 600;
+}
+
+.service-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--vera-border);
+  border-radius: var(--vera-radius);
+  background: #f9fafb;
+}
+
+.service-status.is-inactive {
+  background: #fff7ed;
+  border-color: #fed7aa;
+}
+
+.service-actions .btn {
+  min-width: 8rem;
+}
+
+@media (max-width: 576px) {
+  .service-actions .btn,
+  .service-actions a.btn {
+    width: 100%;
+  }
+}
+
 .platform-body {
   background: var(--vera-bg);
   height: 100vh;
