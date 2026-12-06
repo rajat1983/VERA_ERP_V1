@@ -378,8 +378,28 @@ def test_name_available_is_tenant_scoped_and_form_keeps_fields(shops, monkeypatc
     body = bad.get_data(as_text=True)
     assert bad.status_code == 200
     assert "already exists" in body
+    assert 'id="name_error" role="alert"' in body
+    assert 'id="name_error" role="alert" hidden' not in body
     assert 'value="Taken Name"' in body
     assert 'value="1.00"' in body or 'value="1"' in body
+    priced = client.post(
+        "/services/add",
+        data={
+            "csrf_token": "tok",
+            "name": "Fresh Price Name",
+            "category": "Docs",
+            "unit": "page",
+            "price": "1,2,3",
+            "is_active": "1",
+            "action": "create",
+        },
+        follow_redirects=False,
+    )
+    priced_body = priced.get_data(as_text=True)
+    assert priced.status_code == 200
+    assert "not a valid number" in priced_body
+    assert 'value="1,2,3"' in priced_body
+    assert 'id="price_error" role="alert" hidden' not in priced_body
 
 
 def test_quick_add_csrf_required(shops, monkeypatch):
@@ -531,13 +551,54 @@ def test_pos_history_intact_after_service_change_and_delete(shops):
         )
         sale_id = result["id"]
         service_model.update_service(sid, "Hist Print Renamed", "Hist", "page", "11.00", 1)
-        service_model.delete_service(sid)
+        outcome = service_model.delete_service(sid, record_audit=True)
+        assert outcome == "deactivated"
+        kept = service_model.get_service(sid)
+        assert kept is not None
+        assert not kept["is_active"]
         sale, items = pos_model.get_pos_sale_by_id(sale_id)
         assert sale is not None
         assert items[0]["product_name"] == "Hist Print"
+        assert items[0]["product_id"] == sid
         assert Decimal(str(items[0]["price"])) == Decimal("9.50")
         assert Decimal(str(result["subtotal"])) == Decimal("19.00")
     finally:
+        ctx.pop()
+
+
+def test_price_grouping_accepts_thousands_and_rejects_malformed(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        assert service_model.parse_service_price("1,234.50") == Decimal("1234.50")
+        assert service_model.parse_service_price("12,34,567.25") == Decimal("1234567.25")
+        with pytest.raises(ValueError, match="valid number"):
+            service_model.parse_service_price("1,2,3")
+        sid = service_model.add_service("Grouped Price", "Docs", "page", "1,234.50", 1)
+        assert Decimal(str(service_model.get_service(sid)["price"])) == Decimal("1234.50")
+    finally:
+        ctx.pop()
+
+
+def test_missing_service_delete_does_not_audit(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        missing_id = 987654321
+        with pytest.raises(ValueError, match="not found"):
+            service_model.delete_service(missing_id, record_audit=True)
+        cur.execute(
+            "SELECT COUNT(*) AS n FROM audit_log WHERE entity='service' AND entity_id=%s",
+            (missing_id,),
+        )
+        assert cur.fetchone()["n"] == 0
+        kept = service_model.get_service(missing_id)
+        assert kept is None
+    finally:
+        cur.close()
+        conn.close()
         ctx.pop()
 
 

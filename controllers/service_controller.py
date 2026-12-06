@@ -19,14 +19,22 @@ def _form_values():
     }
 
 
-def _render_form(mode, values, service_id=None):
+def _render_form(mode, values, service_id=None, errors=None):
     return render_template(
         "services/form.html",
         mode=mode,
         service=values,
         service_id=service_id,
         units=service_model.UNITS,
+        errors=errors or {},
     )
+
+
+def _field_errors(exc):
+    field = getattr(exc, "field", None)
+    if not field:
+        return {}
+    return {field: str(exc)}
 
 
 @service_bp.route("/services/name-available")
@@ -118,6 +126,7 @@ def add():
             return redirect(url_for("services.index"))
         except ValueError as exc:
             flash(str(exc), "danger")
+            return _render_form("create", values, errors=_field_errors(exc))
         except Exception:
             logger.exception("Service create failed")
             flash("Could not save the service. Try again.", "danger")
@@ -147,7 +156,7 @@ def edit(id):
             return redirect(url_for("services.index"))
         except ValueError as exc:
             flash(str(exc), "danger")
-            return _render_form("edit", values, service_id=id)
+            return _render_form("edit", values, service_id=id, errors=_field_errors(exc))
         except Exception:
             logger.exception("Service update failed")
             flash("Could not update the service. Try again.", "danger")
@@ -157,11 +166,17 @@ def edit(id):
 
 @service_bp.route("/services/<int:id>/delete", methods=["POST"])
 def delete(id):
-    row = service_model.get_service(id)
     try:
-        service_model.delete_service(id, record_audit=True)
-        flash("Service deleted.", "warning")
+        outcome = service_model.delete_service(id, record_audit=True)
+    except ValueError as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("services.index"))
     except Exception:
         logger.exception("Service delete failed")
         flash("Could not delete the service. Try again.", "danger")
+        return redirect(url_for("services.index"))
+    if outcome == "deactivated":
+        flash("This service is used on past POS sales, so it was kept and marked inactive.", "warning")
+    else:
+        flash("Service deleted.", "warning")
     return redirect(url_for("services.index"))

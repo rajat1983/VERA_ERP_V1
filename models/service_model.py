@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal, InvalidOperation
 
 from pymysql.err import IntegrityError
@@ -12,49 +13,66 @@ UNITS = ("page", "piece", "set")
 NAME_MAX = 160
 CATEGORY_MAX = 80
 _TWO_PLACES = Decimal("0.01")
+_WESTERN_GROUPED = re.compile(r"^\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+_INDIAN_GROUPED = re.compile(r"^\d{1,2}(?:,\d{2})*(?:,\d{3})(?:\.\d+)?$")
+
+
+class ServiceFieldError(ValueError):
+    def __init__(self, field, message):
+        self.field = field
+        super().__init__(message)
+
+
+def _ungroup_price(text):
+    if "," not in text:
+        return text
+    if _WESTERN_GROUPED.match(text) or _INDIAN_GROUPED.match(text):
+        return text.replace(",", "")
+    raise ServiceFieldError("price", "Default price is not a valid number.")
 
 
 def parse_service_price(value):
-    text = "" if value is None else str(value).strip().replace(",", "")
+    text = "" if value is None else str(value).strip()
     if text == "":
-        raise ValueError("Default price is required.")
+        raise ServiceFieldError("price", "Default price is required.")
+    text = _ungroup_price(text)
     lowered = text.lower()
     if lowered in ("nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
-        raise ValueError("Default price must be a finite number.")
+        raise ServiceFieldError("price", "Default price must be a finite number.")
     try:
         amount = Decimal(text)
     except (InvalidOperation, ValueError) as exc:
-        raise ValueError("Default price is not a valid number.") from exc
+        raise ServiceFieldError("price", "Default price is not a valid number.") from exc
     if not amount.is_finite():
-        raise ValueError("Default price must be a finite number.")
+        raise ServiceFieldError("price", "Default price must be a finite number.")
     if amount < ZERO:
-        raise ValueError("Default price cannot be negative.")
+        raise ServiceFieldError("price", "Default price cannot be negative.")
     if amount > MONEY_MAX:
-        raise ValueError("Default price cannot exceed %s." % MONEY_MAX)
+        raise ServiceFieldError("price", "Default price cannot exceed %s." % MONEY_MAX)
     try:
         quantized = amount.quantize(_TWO_PLACES)
     except (InvalidOperation, OverflowError) as exc:
-        raise ValueError("Default price is not a valid number.") from exc
+        raise ServiceFieldError("price", "Default price is not a valid number.") from exc
     if quantized != amount:
-        raise ValueError("Default price can have at most two decimal places.")
+        raise ServiceFieldError("price", "Default price can have at most two decimal places.")
     return quantized
 
 
 def validate_service_fields(name, category, unit, price, exclude_id=None):
     name = (name or "").strip()
     if not name:
-        raise ValueError("Name is required.")
+        raise ServiceFieldError("name", "Name is required.")
     if len(name) > NAME_MAX:
-        raise ValueError("Name is too long.")
+        raise ServiceFieldError("name", "Name is too long.")
     category = (category or "").strip()
     if len(category) > CATEGORY_MAX:
-        raise ValueError("Category name is too long.")
+        raise ServiceFieldError("category", "Category name is too long.")
     unit = (unit or "").strip()
     if unit not in UNITS:
-        raise ValueError("Select a unit.")
+        raise ServiceFieldError("unit", "Select a unit.")
     amount = parse_service_price(price)
     if name_exists(name, exclude_id=exclude_id):
-        raise ValueError("A service with this name already exists.")
+        raise ServiceFieldError("name", "A service with this name already exists.")
     return {
         "name": name,
         "category": category,
@@ -139,7 +157,7 @@ def _ensure_category_on_cursor(cur, name):
     if not name:
         return None
     if len(name) > CATEGORY_MAX:
-        raise ValueError("Category name is too long.")
+        raise ServiceFieldError("category", "Category name is too long.")
     cur.execute(
         "SELECT id FROM service_categories WHERE tenant_id=%s AND LOWER(name)=LOWER(%s) LIMIT 1",
         (tid(), name),
@@ -157,7 +175,7 @@ def _ensure_category_on_cursor(cur, name):
             (tid(), name),
         )
         if not cur.fetchone():
-            raise ValueError("This category already exists.") from None
+            raise ServiceFieldError("category", "This category already exists.") from None
     return name
 
 
@@ -188,7 +206,7 @@ def add_service(name, category, unit, price, is_active, record_audit=False):
         return service_id
     except IntegrityError:
         conn.rollback()
-        raise ValueError("A service with this name already exists.") from None
+        raise ServiceFieldError("name", "A service with this name already exists.") from None
     except Exception:
         conn.rollback()
         raise
@@ -230,7 +248,7 @@ def update_service(service_id, name, category, unit, price, is_active, record_au
         raise
     except IntegrityError:
         conn.rollback()
-        raise ValueError("A service with this name already exists.") from None
+        raise ServiceFieldError("name", "A service with this name already exists.") from None
     except Exception:
         conn.rollback()
         raise
@@ -239,21 +257,47 @@ def update_service(service_id, name, category, unit, price, is_active, record_au
         conn.close()
 
 
+def _used_on_pos(cur, service_id):
+    cur.execute(
+        """
+        SELECT COUNT(*) AS n
+        FROM pos_sale_items
+        WHERE tenant_id=%s AND item_type='service' AND product_id=%s
+        """,
+        (tid(), service_id),
+    )
+    return int((cur.fetchone() or {}).get("n") or 0) > 0
+
+
 def delete_service(service_id, record_audit=False):
+    """Delete an unused service. Services on past POS bills are deactivated instead."""
     conn = get_db_connection()
     cur = conn.cursor()
     try:
         cur.execute(
-            "SELECT name FROM services WHERE id=%s AND tenant_id=%s",
+            "SELECT id, name FROM services WHERE id=%s AND tenant_id=%s",
             (service_id, tid()),
         )
         row = cur.fetchone()
-        cur.execute("DELETE FROM services WHERE id=%s AND tenant_id=%s", (service_id, tid()))
-        if record_audit:
-            write_audit_on_cursor(
-                cur, "DELETE", "services", "service", service_id, (row or {}).get("name")
+        if not row:
+            raise ValueError("Service not found.")
+        if _used_on_pos(cur, service_id):
+            cur.execute(
+                "UPDATE services SET is_active=0 WHERE id=%s AND tenant_id=%s",
+                (service_id, tid()),
             )
+            if record_audit:
+                write_audit_on_cursor(cur, "UPDATE", "services", "service", service_id, "inactive")
+            conn.commit()
+            return "deactivated"
+        cur.execute("DELETE FROM services WHERE id=%s AND tenant_id=%s", (service_id, tid()))
+        if cur.rowcount == 0:
+            conn.rollback()
+            raise ValueError("Service not found.")
+        if record_audit:
+            write_audit_on_cursor(cur, "DELETE", "services", "service", service_id, row.get("name"))
         conn.commit()
+        return "deleted"
     except Exception:
         conn.rollback()
         raise

@@ -20,23 +20,23 @@
       <div class="row g-3">
         <div class="col-12 col-md-6">
           <label class="form-label" for="name">Name <span class="text-danger">*</span></label>
-          <input id="name" name="name" class="form-control" required maxlength="160" autocomplete="off"
-                 value="{{ service.name or '' }}" aria-describedby="name_help name_error" aria-invalid="false">
+          <input id="name" name="name" class="form-control{% if errors.name %} is-invalid{% endif %}" required maxlength="160" autocomplete="off"
+                 value="{{ service.name or '' }}" aria-describedby="name_help name_error" aria-invalid="{{ 'true' if errors.name else 'false' }}">
           <div class="form-text" id="name_help">Include the size or type, for example Xerox A4 B/W.</div>
-          <div class="field-error" id="name_error" role="alert" hidden></div>
+          <div class="field-error" id="name_error" role="alert" {% if not errors.name %}hidden{% endif %}>{{ errors.name or '' }}</div>
         </div>
         <div class="col-12 col-md-6">
           <label class="form-label" for="category_search">Category</label>
           <div class="customer-combobox position-relative">
             <input type="hidden" name="category" id="category" value="{{ service.category or '' }}">
-            <input type="text" id="category_search" class="form-control" value="{{ service.category or '' }}"
+            <input type="text" id="category_search" class="form-control{% if errors.category %} is-invalid{% endif %}" value="{{ service.category or '' }}"
                    placeholder="Search or add a category" autocomplete="off" maxlength="80"
                    role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="category_results"
                    aria-describedby="category_help category_error">
             <div id="category_results" class="customer-suggest" hidden role="listbox" aria-label="Categories"></div>
           </div>
           <div class="form-text" id="category_help">Optional. Choose an existing category or add one.</div>
-          <div class="field-error" id="category_error" role="alert" hidden></div>
+          <div class="field-error" id="category_error" role="alert" {% if not errors.category %}hidden{% endif %}>{{ errors.category or '' }}</div>
         </div>
       </div>
     </div>
@@ -46,24 +46,24 @@
       <div class="row g-3">
         <div class="col-12 col-md-6">
           <label class="form-label" for="unit">Unit <span class="text-danger">*</span></label>
-          <select id="unit" name="unit" class="form-select" required aria-describedby="unit_error" aria-invalid="false">
+          <select id="unit" name="unit" class="form-select{% if errors.unit %} is-invalid{% endif %}" required aria-describedby="unit_error" aria-invalid="{{ 'true' if errors.unit else 'false' }}">
             <option value="">Select a unit</option>
             {% for u in units %}
             <option value="{{ u }}" {% if service.unit == u %}selected{% endif %}>{{ u }}</option>
             {% endfor %}
           </select>
-          <div class="field-error" id="unit_error" role="alert" hidden></div>
+          <div class="field-error" id="unit_error" role="alert" {% if not errors.unit %}hidden{% endif %}>{{ errors.unit or '' }}</div>
         </div>
         <div class="col-12 col-md-6">
           <label class="form-label" for="price">Default price <span class="text-danger">*</span></label>
           <div class="input-group">
             <span class="input-group-text" id="price_prefix">₹</span>
-            <input id="price" name="price" class="form-control" required inputmode="decimal" autocomplete="off"
+            <input id="price" name="price" class="form-control{% if errors.price %} is-invalid{% endif %}" required inputmode="decimal" autocomplete="off"
                    value="{{ service.price if service.price is not none else '' }}"
-                   aria-describedby="price_prefix price_help price_error" aria-invalid="false">
+                   aria-describedby="price_prefix price_help price_error" aria-invalid="{{ 'true' if errors.price else 'false' }}">
           </div>
           <div class="form-text" id="price_help">Up to two decimal places. Zero is allowed. This does not change past POS bills.</div>
-          <div class="field-error" id="price_error" role="alert" hidden></div>
+          <div class="field-error" id="price_error" role="alert" {% if not errors.price %}hidden{% endif %}>{{ errors.price or '' }}</div>
         </div>
       </div>
     </div>

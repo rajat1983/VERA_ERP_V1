@@ -23,6 +23,7 @@
     let items = [];
     let activeIndex = -1;
     let submitting = false;
+    let nameSeq = 0;
 
     function setError(input, errorId, message) {
         const box = document.getElementById(errorId);
@@ -148,9 +149,18 @@
             });
     }
 
+    function groupedPriceOk(text) {
+        if (text.indexOf(",") === -1) return true;
+        const western = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+        const indian = /^\d{1,2}(?:,\d{2})*(?:,\d{3})(?:\.\d+)?$/;
+        return western.test(text) || indian.test(text);
+    }
+
     function priceMessage(raw) {
-        const text = String(raw || "").trim().replace(/,/g, "");
-        if (!text) return "Default price is required.";
+        const original = String(raw || "").trim();
+        if (!original) return "Default price is required.";
+        if (!groupedPriceOk(original)) return "Default price is not a valid number.";
+        const text = original.replace(/,/g, "");
         const lowered = text.toLowerCase();
         if (["nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"].indexOf(lowered) !== -1) {
             return "Default price must be a finite number.";
@@ -167,6 +177,7 @@
 
     function checkName() {
         if (!nameInput) return Promise.resolve(true);
+        const seq = ++nameSeq;
         const name = nameInput.value.trim();
         if (!name) {
             setError(nameInput, "name_error", "Name is required.");
@@ -179,8 +190,12 @@
         const params = new URLSearchParams({ name: name });
         if (exclude) params.set("exclude", exclude);
         return fetch("/services/name-available?" + params.toString(), { headers: { Accept: "application/json" } })
-            .then(function (res) { return res.json(); })
+            .then(function (res) {
+                if (!res.ok) throw new Error("name check failed");
+                return res.json();
+            })
             .then(function (body) {
+                if (seq !== nameSeq || nameInput.value.trim() !== name) return null;
                 if (!body || body.available === false) {
                     setError(nameInput, "name_error", (body && body.error) || "A service with this name already exists.");
                     return false;
@@ -189,7 +204,13 @@
                 return true;
             })
             .catch(function () {
-                return true;
+                if (seq !== nameSeq || nameInput.value.trim() !== name) return null;
+                setError(
+                    nameInput,
+                    "name_error",
+                    "Could not check whether this name is already used. Check your connection and try again."
+                );
+                return false;
             });
     }
 
@@ -314,8 +335,8 @@
         }
         const submitter = event.submitter;
         checkName().then(function (ok) {
-            if (!ok) {
-                if (nameInput) nameInput.focus();
+            if (ok !== true) {
+                if (ok === false && nameInput) nameInput.focus();
                 return;
             }
             form.setAttribute("data-ready", "1");
