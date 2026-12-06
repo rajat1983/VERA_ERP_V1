@@ -28,6 +28,9 @@
   New shop? <a href="{{ url_for('auth.signup') }}">Open a shop</a>
   · Staff of an existing shop? <a href="{{ url_for('auth.register') }}">Request access</a>
 </p>
+<p class="text-muted small mt-2 mb-0">
+  Super Admin? <a href="{{ url_for('platform.login') }}">Platform sign in</a>
+</p>
 <script>
   (function () {
     const pwd = document.getElementById("password");

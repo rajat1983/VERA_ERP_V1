@@ -85,6 +85,7 @@ def enforce_request():
         None,
         "static",
         "healthz",
+        "root",
         "auth.login",
         "auth.logout",
         "auth.register",

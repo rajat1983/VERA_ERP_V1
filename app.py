@@ -115,6 +115,15 @@ def _safe_next(path):
 app.jinja_env.globals["safe_next"] = _safe_next
 
 
+@app.route("/")
+def root():
+    if session.get("user_id"):
+        return redirect(url_for("dashboard.dashboard"))
+    if session.get("platform_user_id"):
+        return redirect(url_for("platform.home"))
+    return redirect(url_for("auth.login"))
+
+
 @app.route("/healthz")
 def healthz():
     try:
@@ -201,6 +210,7 @@ def _guard():
         session["_last_seen"] = now
         session.permanent = True
     public = {
+        "root",
         "auth.login",
         "auth.register",
         "auth.signup",
