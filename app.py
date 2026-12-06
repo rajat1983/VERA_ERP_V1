@@ -32,7 +32,7 @@ from controllers.legal_controller import legal_bp
 from db import get_db_connection
 from models import platform_user_model, subscription_model, user_model
 from utils.auth import auth_enabled, csrf_token, validate_csrf, safe_next
-from utils.entitlements import feature_for_path, from_access
+from utils.entitlements import PRODUCTION_ENABLED, feature_for_path, from_access
 from utils.permissions import can, enforce_request
 from utils.schema import ensure_schema, ensure_roles_users
 from utils.security import assert_production_safe, is_production
@@ -59,6 +59,8 @@ app.config.update(
     PERMANENT_SESSION_LIFETIME=timedelta(hours=int(os.environ.get("VERA_SESSION_HOURS", "8"))),
 )
 def plan_allows(feature):
+    if feature == "production" and not PRODUCTION_ENABLED:
+        return False
     ents = getattr(g, "entitlements", None)
     if ents is None:
         return True
@@ -289,10 +291,13 @@ def _guard():
             return redirect(url_for("billing.expired"))
         locked = feature_for_path(request.path)
         if allowed and locked and not g.entitlements.get(locked, True):
-            flash(
-                "Your plan does not include this module. Open Billing or ask Super Admin to enable it.",
-                "warning",
-            )
+            if locked == "production" and not PRODUCTION_ENABLED:
+                flash("Production is turned off for now.", "warning")
+            else:
+                flash(
+                    "Your plan does not include this module. Open Billing or ask Super Admin to enable it.",
+                    "warning",
+                )
             return redirect(url_for("dashboard.dashboard"))
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and auth_enabled():
         validate_csrf()

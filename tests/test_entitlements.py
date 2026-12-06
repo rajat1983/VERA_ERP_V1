@@ -1,4 +1,4 @@
-from utils.entitlements import feature_for_path, from_access
+from utils.entitlements import PRODUCTION_ENABLED, feature_for_path, from_access
 
 
 def test_feature_paths():
@@ -17,5 +17,5 @@ def test_from_access_defaults():
     locked = from_access({"allow_pos": 0, "allow_production": 1, "allow_services": 0, "max_users": 3})
     assert locked["pos"] is False
     assert locked["services"] is False
-    assert locked["production"] is True
+    assert locked["production"] is PRODUCTION_ENABLED
     assert locked["max_users"] == 3

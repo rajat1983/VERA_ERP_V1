@@ -4,9 +4,17 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash
 from models import production_model, product_model
 from models import production_extra
 from utils.audit import write_audit
+from utils.entitlements import PRODUCTION_ENABLED
 
 
 production_bp = Blueprint("production", __name__)
+
+
+@production_bp.before_request
+def _production_paused():
+    if not PRODUCTION_ENABLED:
+        flash("Production is turned off for now.", "warning")
+        return redirect(url_for("dashboard.dashboard"))
 
 
 @production_bp.route("/production")
