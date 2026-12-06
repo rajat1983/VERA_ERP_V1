@@ -566,6 +566,149 @@ def test_pos_history_intact_after_service_change_and_delete(shops):
         ctx.pop()
 
 
+def _audit_count(service_id):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT COUNT(*) AS n FROM audit_log
+            WHERE entity='service' AND entity_id=%s AND action='UPDATE'
+            """,
+            (service_id,),
+        )
+        return cur.fetchone()["n"]
+    finally:
+        cur.close()
+        conn.close()
+
+
+def test_edit_service_success_same_name_and_duplicate(shops):
+    tenant_a, tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        sid = service_model.add_service("Edit Alpha", "Docs", "page", "5.00", 1)
+        other = service_model.add_service("Edit Beta", "Docs", "piece", "6.00", 1)
+        service_model.update_service(sid, "Edit Alpha", "Docs", "set", "1,234.50", 0, record_audit=True)
+        saved = service_model.get_service(sid)
+        assert saved["name"] == "Edit Alpha"
+        assert saved["unit"] == "set"
+        assert Decimal(str(saved["price"])) == Decimal("1234.50")
+        assert not saved["is_active"]
+        assert _audit_count(sid) == 1
+        with pytest.raises(ValueError, match="already exists"):
+            service_model.update_service(sid, "Edit Beta", "Docs", "page", "5.00", 1)
+        assert service_model.get_service(other)["name"] == "Edit Beta"
+        before = _audit_count(sid)
+        service_model.update_service(sid, "Edit Alpha", "Docs", "set", "1234.50", 0, record_audit=True)
+        assert _audit_count(sid) == before
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_b["id"])
+    try:
+        with pytest.raises(ValueError, match="not found"):
+            service_model.update_service(sid, "Foreign Edit", "Docs", "page", "1.00", 1, record_audit=True)
+        assert _audit_count(sid) == 1
+    finally:
+        ctx.pop()
+    ctx = _ctx(tenant_a["id"])
+    try:
+        kept = service_model.get_service(sid)
+        assert kept["name"] == "Edit Alpha"
+        with pytest.raises(ValueError, match="not found"):
+            service_model.update_service(999999321, "Missing", "Docs", "page", "1.00", 1, record_audit=True)
+        assert _audit_count(999999321) == 0
+    finally:
+        ctx.pop()
+
+
+def test_edit_waits_for_delete_lock_and_skips_audit(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    holder = _conn()
+    hold_cur = holder.cursor()
+    worker = None
+    try:
+        sid = service_model.add_service("Edit Lock", "Docs", "page", "3.00", 1)
+        hold_cur.execute(
+            """
+            SELECT id FROM services
+            WHERE id=%s AND tenant_id=%s
+            FOR UPDATE
+            """,
+            (sid, tenant_a["id"]),
+        )
+        assert hold_cur.fetchone()
+        started = threading.Event()
+        finished = threading.Event()
+        result = {}
+
+        def _edit():
+            local = _ctx(tenant_a["id"])
+            started.set()
+            try:
+                service_model.update_service(sid, "Edit Lock", "Docs", "page", "9.00", 1, record_audit=True)
+                result["ok"] = True
+            except Exception as exc:
+                result["error"] = exc
+            finally:
+                finished.set()
+                local.pop()
+
+        worker = threading.Thread(target=_edit)
+        worker.start()
+        assert started.wait(5)
+        time.sleep(0.4)
+        assert not finished.is_set()
+        hold_cur.execute(
+            "DELETE FROM services WHERE id=%s AND tenant_id=%s",
+            (sid, tenant_a["id"]),
+        )
+        holder.commit()
+        assert finished.wait(8)
+        worker.join(2)
+        assert isinstance(result.get("error"), ValueError)
+        assert "not found" in str(result["error"]).lower()
+        assert _audit_count(sid) == 0
+        assert service_model.get_service(sid) is None
+    finally:
+        try:
+            holder.rollback()
+        except Exception:
+            pass
+        hold_cur.close()
+        holder.close()
+        if worker is not None and worker.is_alive():
+            worker.join(8)
+        ctx.pop()
+
+
+def test_edit_does_not_change_historical_pos_snapshot(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        sid = service_model.add_service("Snap Print", "Snap", "page", "8.00", 1)
+        pos_model.start_session(_uid(tenant_a))
+        result = pos_model.complete_sale(
+            _uid(tenant_a),
+            None,
+            [{"item_type": "service", "product_id": sid, "qty": 1, "price": 1}],
+            0,
+            "cash",
+            [],
+        )
+        service_model.update_service(sid, "Snap Renamed", "Other", "set", "15.00", 0)
+        sale, items = pos_model.get_pos_sale_by_id(result["id"])
+        assert sale is not None
+        assert items[0]["product_name"] == "Snap Print"
+        assert Decimal(str(items[0]["price"])) == Decimal("8.00")
+        current = service_model.get_service(sid)
+        assert current["name"] == "Snap Renamed"
+        assert Decimal(str(current["price"])) == Decimal("15.00")
+    finally:
+        ctx.pop()
+
+
 def test_price_grouping_accepts_thousands_and_rejects_malformed(shops):
     tenant_a, _tenant_b = shops
     ctx = _ctx(tenant_a["id"])

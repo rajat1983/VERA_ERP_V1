@@ -220,7 +220,14 @@ def update_service(service_id, name, category, unit, price, is_active, record_au
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        cur.execute("SELECT id FROM services WHERE id=%s AND tenant_id=%s", (service_id, tid()))
+        cur.execute(
+            """
+            SELECT id FROM services
+            WHERE id=%s AND tenant_id=%s
+            FOR UPDATE
+            """,
+            (service_id, tid()),
+        )
         if not cur.fetchone():
             raise ValueError("Service not found.")
         _ensure_category_on_cursor(cur, fields["category"])
@@ -240,7 +247,14 @@ def update_service(service_id, name, category, unit, price, is_active, record_au
                 tid(),
             ),
         )
-        if record_audit:
+        if cur.rowcount == 0:
+            cur.execute(
+                "SELECT id FROM services WHERE id=%s AND tenant_id=%s",
+                (service_id, tid()),
+            )
+            if not cur.fetchone():
+                raise ValueError("Service not found.")
+        elif record_audit:
             write_audit_on_cursor(cur, "UPDATE", "services", "service", service_id, fields["name"])
         conn.commit()
     except ValueError:
