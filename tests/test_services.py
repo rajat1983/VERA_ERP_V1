@@ -580,6 +580,99 @@ def test_price_grouping_accepts_thousands_and_rejects_malformed(shops):
         ctx.pop()
 
 
+def test_delete_waits_for_pos_service_lock_and_keeps_history(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    holder = _conn()
+    hold_cur = holder.cursor()
+    worker = None
+    try:
+        sid = service_model.add_service("Lock Svc", "Lock", "page", "4.00", 1)
+        hold_cur.execute(
+            """
+            SELECT id, name FROM services
+            WHERE id=%s AND tenant_id=%s
+            FOR UPDATE
+            """,
+            (sid, tenant_a["id"]),
+        )
+        assert hold_cur.fetchone()
+        started = threading.Event()
+        finished = threading.Event()
+        result = {}
+
+        def _delete():
+            local = _ctx(tenant_a["id"])
+            started.set()
+            try:
+                result["outcome"] = service_model.delete_service(sid, record_audit=True)
+            except Exception as exc:
+                result["error"] = exc
+            finally:
+                finished.set()
+                local.pop()
+
+        worker = threading.Thread(target=_delete)
+        worker.start()
+        assert started.wait(5)
+        time.sleep(0.4)
+        assert not finished.is_set()
+        other = _conn()
+        other_cur = other.cursor()
+        try:
+            other_cur.execute(
+                """
+                INSERT INTO pos_sale_items
+                    (tenant_id, pos_sale_id, product_id, item_type, name, qty, price, tax_rate, line_total, line_gst)
+                VALUES (%s, 0, %s, 'service', 'Lock Svc', 1, 4.00, 0, 4.00, 0)
+                """,
+                (tenant_a["id"], sid),
+            )
+            other.commit()
+        finally:
+            other_cur.close()
+            other.close()
+        holder.commit()
+        assert finished.wait(8)
+        worker.join(2)
+        assert "error" not in result
+        assert result["outcome"] == "deactivated"
+        kept = service_model.get_service(sid)
+        assert kept is not None
+        assert not kept["is_active"]
+        check = _conn()
+        check_cur = check.cursor()
+        try:
+            check_cur.execute(
+                """
+                SELECT name, price FROM pos_sale_items
+                WHERE tenant_id=%s AND item_type='service' AND product_id=%s
+                """,
+                (tenant_a["id"], sid),
+            )
+            line = check_cur.fetchone()
+            assert line["name"] == "Lock Svc"
+            assert Decimal(str(line["price"])) == Decimal("4.00")
+            check_cur.execute(
+                "DELETE FROM pos_sale_items WHERE tenant_id=%s AND product_id=%s AND item_type='service'",
+                (tenant_a["id"], sid),
+            )
+            check.commit()
+        finally:
+            check_cur.close()
+            check.close()
+    finally:
+        try:
+            holder.rollback()
+        except Exception:
+            pass
+        hold_cur.close()
+        holder.close()
+        if worker is not None and worker.is_alive():
+            worker.join(8)
+        ctx.pop()
+
+
 def test_missing_service_delete_does_not_audit(shops):
     tenant_a, _tenant_b = shops
     ctx = _ctx(tenant_a["id"])

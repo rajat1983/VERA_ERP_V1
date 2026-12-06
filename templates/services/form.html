@@ -32,7 +32,7 @@
             <input type="text" id="category_search" class="form-control{% if errors.category %} is-invalid{% endif %}" value="{{ service.category or '' }}"
                    placeholder="Search or add a category" autocomplete="off" maxlength="80"
                    role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="category_results"
-                   aria-describedby="category_help category_error">
+                   aria-describedby="category_help category_error" aria-invalid="{{ 'true' if errors.category else 'false' }}">
             <div id="category_results" class="customer-suggest" hidden role="listbox" aria-label="Categories"></div>
           </div>
           <div class="form-text" id="category_help">Optional. Choose an existing category or add one.</div>

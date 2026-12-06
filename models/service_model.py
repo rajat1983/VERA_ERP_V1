@@ -275,7 +275,11 @@ def delete_service(service_id, record_audit=False):
     cur = conn.cursor()
     try:
         cur.execute(
-            "SELECT id, name FROM services WHERE id=%s AND tenant_id=%s",
+            """
+            SELECT id, name FROM services
+            WHERE id=%s AND tenant_id=%s
+            FOR UPDATE
+            """,
             (service_id, tid()),
         )
         row = cur.fetchone()
