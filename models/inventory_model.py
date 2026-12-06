@@ -1,5 +1,10 @@
+from decimal import Decimal, ROUND_HALF_UP
+
 from db import get_db_connection
+from utils.product_validate import effective_stock_threshold_sql, low_stock_predicate_sql
 from utils.tenant import tid
+
+_MONEY = Decimal("0.01")
 
 
 def get_movements(search="", limit=50, offset=0):
@@ -42,11 +47,12 @@ def get_movement_count(search=""):
     return total
 
 
-def get_stock_on_hand(search=""):
-    conn = get_db_connection()
-    cur = conn.cursor()
-    like = f"%{search}%"
-    cur.execute(
+def _like(search):
+    return "%" + (search or "") + "%"
+
+
+def _stock_select():
+    return (
         """
         SELECT
             id,
@@ -54,13 +60,100 @@ def get_stock_on_hand(search=""):
             name,
             stock_qty,
             reorder_level,
-            IFNULL(low_stock_threshold, reorder_level) AS threshold,
+            """
+        + effective_stock_threshold_sql()
+        + """ AS threshold,
             cost_price,
             selling_price,
             status,
             (IFNULL(stock_qty, 0) * IFNULL(cost_price, 0)) AS stock_value
         FROM products
         WHERE tenant_id=%s AND (name LIKE %s OR sku LIKE %s)
+        """
+    )
+
+
+def get_stock_on_hand(search="", limit=25, offset=0):
+    limit = int(limit)
+    offset = int(offset)
+    if limit < 1:
+        limit = 25
+    if offset < 0:
+        offset = 0
+    conn = get_db_connection()
+    cur = conn.cursor()
+    like = _like(search)
+    cur.execute(
+        _stock_select()
+        + """
+        ORDER BY name
+        LIMIT %s OFFSET %s
+        """,
+        (tid(), like, like, limit, offset),
+    )
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return rows
+
+
+def get_stock_count(search=""):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    like = _like(search)
+    cur.execute(
+        """
+        SELECT COUNT(*) AS total
+        FROM products
+        WHERE tenant_id=%s AND (name LIKE %s OR sku LIKE %s)
+        """,
+        (tid(), like, like),
+    )
+    total = int(cur.fetchone()["total"] or 0)
+    cur.close()
+    conn.close()
+    return total
+
+
+def get_stock_kpis():
+    """Tenant-wide totals. Search and pagination do not change these figures."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT
+            COUNT(*) AS total,
+            IFNULL(SUM("""
+        + low_stock_predicate_sql()
+        + """), 0) AS low_stock,
+            IFNULL(SUM(IFNULL(stock_qty, 0) <= 0), 0) AS out_of_stock,
+            IFNULL(SUM(IFNULL(stock_qty, 0) * IFNULL(cost_price, 0)), 0) AS inventory_value
+        FROM products
+        WHERE tenant_id=%s
+        """,
+        (tid(),),
+    )
+    row = cur.fetchone() or {}
+    cur.close()
+    conn.close()
+    value = Decimal(str(row.get("inventory_value") or 0)).quantize(_MONEY, rounding=ROUND_HALF_UP)
+    return {
+        "total": int(row.get("total") or 0),
+        "low_stock": int(row.get("low_stock") or 0),
+        "out_of_stock": int(row.get("out_of_stock") or 0),
+        "inventory_value": value,
+    }
+
+
+def get_low_stock(search=""):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    like = _like(search)
+    cur.execute(
+        _stock_select()
+        + " AND "
+        + low_stock_predicate_sql()
+        + """
         ORDER BY name
         """,
         (tid(), like, like),
@@ -69,11 +162,6 @@ def get_stock_on_hand(search=""):
     cur.close()
     conn.close()
     return rows
-
-
-def get_low_stock(search=""):
-    rows = get_stock_on_hand(search)
-    return [r for r in rows if (r.get("stock_qty") or 0) <= (r.get("threshold") or 0)]
 
 
 def adjust_stock(product_id, direction, quantity, reason):

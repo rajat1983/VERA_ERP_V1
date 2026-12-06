@@ -12,6 +12,25 @@ TAX_MAX = Decimal("100.00")  # business cap within DECIMAL(5,2)
 INT_MAX = 2147483647  # INT signed
 
 
+def effective_stock_threshold_sql(alias=""):
+    """low_stock_threshold when it is set above zero; otherwise reorder_level; otherwise zero.
+
+    A stored zero is the column default, not an explicit threshold of zero.
+    """
+    prefix = ("%s." % alias) if alias else ""
+    return (
+        "IFNULL(NULLIF({p}low_stock_threshold, 0), IFNULL({p}reorder_level, 0))"
+    ).format(p=prefix)
+
+
+def low_stock_predicate_sql(alias=""):
+    prefix = ("%s." % alias) if alias else ""
+    return "IFNULL({p}stock_qty, 0) <= {threshold}".format(
+        p=prefix,
+        threshold=effective_stock_threshold_sql(alias),
+    )
+
+
 def page_window(page, total_pages, radius=2):
     """Compact page list with None placeholders for ellipses."""
     total_pages = max(int(total_pages or 1), 1)

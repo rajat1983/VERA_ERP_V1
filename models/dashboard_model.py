@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from utils.product_validate import effective_stock_threshold_sql, low_stock_predicate_sql
 from utils.tenant import tid
 
 
@@ -75,8 +76,8 @@ class DashboardQueries:
             """
             SELECT COUNT(*) AS total
             FROM products
-            WHERE tenant_id=%s AND stock_qty <= low_stock_threshold
-            """,
+            WHERE tenant_id=%s AND """
+            + low_stock_predicate_sql(),
             (self.tid,),
         )
         low_stock = int(self.cur.fetchone()["total"] or 0)
@@ -561,9 +562,9 @@ class DashboardQueries:
     def low_stock_products(self, limit=12):
         self._exec(
             """
-            SELECT id, name, stock_qty, low_stock_threshold
+            SELECT id, name, stock_qty, """ + effective_stock_threshold_sql() + """ AS low_stock_threshold
             FROM products
-            WHERE tenant_id=%s AND stock_qty <= low_stock_threshold
+            WHERE tenant_id=%s AND """ + low_stock_predicate_sql() + """
             ORDER BY stock_qty ASC
             LIMIT %s
             """,

@@ -4,25 +4,34 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 
 from models import inventory_model, product_model
 from utils.audit import write_audit
+from utils.product_validate import parse_page
 
 inventory_bp = Blueprint("inventory", __name__)
+
+STOCK_PAGE_SIZE = 25
 
 
 @inventory_bp.route("/stock")
 def stock_on_hand():
     search = request.args.get("q", "")
-    rows = inventory_model.get_stock_on_hand(search)
-    low = sum(1 for r in rows if (r.get("stock_qty") or 0) <= (r.get("threshold") or 0))
-    out = sum(1 for r in rows if (r.get("stock_qty") or 0) <= 0)
-    value = sum(float(r.get("stock_value") or 0) for r in rows)
+    page = parse_page(request.args.get("page"))
+    match_total = inventory_model.get_stock_count(search)
+    total_pages = (match_total + STOCK_PAGE_SIZE - 1) // STOCK_PAGE_SIZE if match_total else 1
+    if page > total_pages:
+        page = total_pages
+    rows = inventory_model.get_stock_on_hand(search, STOCK_PAGE_SIZE, (page - 1) * STOCK_PAGE_SIZE)
+    kpis = inventory_model.get_stock_kpis()
     return render_template(
         "inventory/stock.html",
         rows=rows,
         q=search,
-        product_count=len(rows),
-        low_count=low,
-        out_count=out,
-        stock_value=value,
+        page=page,
+        total_pages=total_pages,
+        match_total=match_total,
+        product_count=kpis["total"],
+        low_count=kpis["low_stock"],
+        out_count=kpis["out_of_stock"],
+        stock_value=kpis["inventory_value"],
     )
 
 

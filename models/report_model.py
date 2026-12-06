@@ -1,4 +1,5 @@
 from db import get_db_connection
+from utils.product_validate import effective_stock_threshold_sql, low_stock_predicate_sql
 from utils.tenant import tid
 
 
@@ -92,9 +93,9 @@ def low_stock_report():
     cur = conn.cursor()
     cur.execute(
         """
-        SELECT sku, name, stock_qty, reorder_level, IFNULL(low_stock_threshold, reorder_level) AS threshold
+        SELECT sku, name, stock_qty, reorder_level, """ + effective_stock_threshold_sql() + """ AS threshold
         FROM products
-        WHERE tenant_id=%s AND stock_qty <= IFNULL(low_stock_threshold, reorder_level)
+        WHERE tenant_id=%s AND """ + low_stock_predicate_sql() + """
         ORDER BY stock_qty
         """,
         (tid(),),

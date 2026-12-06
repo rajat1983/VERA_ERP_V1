@@ -6,7 +6,7 @@ from pymysql.err import IntegrityError
 
 from db import get_db_connection
 from utils.ownership import record_movement
-from utils.product_validate import validate_product_numbers
+from utils.product_validate import low_stock_predicate_sql, validate_product_numbers
 from utils.tenant import current_tenant_id
 
 
@@ -69,10 +69,7 @@ def _product_list_where_sql():
 
 
 def _low_stock_sql(alias=""):
-    prefix = ("%s." % alias) if alias else ""
-    return (
-        "{p}stock_qty <= IFNULL(NULLIF({p}low_stock_threshold, 0), IFNULL({p}reorder_level, 0))"
-    ).format(p=prefix)
+    return low_stock_predicate_sql(alias)
 
 # created for Sale entry
 def get_products(tenant_id=None):

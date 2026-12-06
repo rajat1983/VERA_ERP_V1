@@ -1,5 +1,6 @@
 from db import get_db_connection
 from config.business_health_rules import BUSINESS_HEALTH, STATUS
+from utils.product_validate import low_stock_predicate_sql
 from utils.tenant import tid
 
 
@@ -51,8 +52,8 @@ class BusinessHealthService:
             """
             SELECT
                 COUNT(*) AS products,
-                IFNULL(SUM(stock_qty > 0 AND stock_qty <= low_stock_threshold), 0) AS on_hand_low,
-                IFNULL(SUM(stock_qty <= 0), 0) AS stockouts
+                IFNULL(SUM(IFNULL(stock_qty, 0) > 0 AND """ + low_stock_predicate_sql() + """), 0) AS on_hand_low,
+                IFNULL(SUM(IFNULL(stock_qty, 0) <= 0), 0) AS stockouts
             FROM products
             WHERE tenant_id=%s
             """,
