@@ -8,6 +8,7 @@ from utils.product_validate import parse_page
 inventory_bp = Blueprint("inventory", __name__)
 
 STOCK_PAGE_SIZE = 25
+MOVEMENT_PAGE_SIZE = 20
 
 
 @inventory_bp.route("/stock")
@@ -66,13 +67,13 @@ def adjust_stock():
 
 @inventory_bp.route("/stock-movements")
 def list_movements():
-    page = int(request.args.get("page", 1))
-    search = request.args.get("q", "")
-    per_page = 20
-    offset = (page - 1) * per_page
-    rows = inventory_model.get_movements(search, per_page, offset)
+    search = request.args.get("q", "") or ""
+    page = parse_page(request.args.get("page"))
     total = inventory_model.get_movement_count(search)
-    total_pages = (total + per_page - 1) // per_page if total else 1
+    total_pages = (total + MOVEMENT_PAGE_SIZE - 1) // MOVEMENT_PAGE_SIZE if total else 1
+    if page > total_pages:
+        page = total_pages
+    rows = inventory_model.get_movements(search, MOVEMENT_PAGE_SIZE, (page - 1) * MOVEMENT_PAGE_SIZE)
     return render_template(
         "inventory/movements.html",
         rows=rows,

@@ -8,44 +8,67 @@ from utils.tenant import tid
 _MONEY = Decimal("0.01")
 
 
+def _movement_like(search):
+    text = search or ""
+    text = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return "%" + text + "%"
+
+
+_MOVEMENT_FROM = """
+    FROM stock_movements m
+    JOIN products p ON p.id = m.product_id AND p.tenant_id = m.tenant_id
+    WHERE m.tenant_id=%s
+      AND (p.name LIKE %s ESCAPE '\\\\' OR p.sku LIKE %s ESCAPE '\\\\' OR m.movement_type LIKE %s ESCAPE '\\\\')
+"""
+
+
 def get_movements(search="", limit=50, offset=0):
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 50
+    if limit < 1:
+        limit = 50
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        offset = 0
+    if offset < 0:
+        offset = 0
     conn = get_db_connection()
     cur = conn.cursor()
-    like = f"%{search}%"
-    cur.execute(
-        """
-        SELECT m.*, p.name AS product_name, p.sku
-        FROM stock_movements m
-        JOIN products p ON p.id = m.product_id
-        WHERE m.tenant_id=%s AND (p.name LIKE %s OR p.sku LIKE %s OR m.movement_type LIKE %s)
-        ORDER BY m.id DESC
-        LIMIT %s OFFSET %s
-        """,
-        (tid(), like, like, like, limit, offset),
-    )
-    rows = cur.fetchall()
-    cur.close()
-    conn.close()
-    return rows
+    try:
+        like = _movement_like(search)
+        cur.execute(
+            """
+            SELECT m.*, p.name AS product_name, p.sku
+            """
+            + _MOVEMENT_FROM
+            + """
+            ORDER BY m.id DESC
+            LIMIT %s OFFSET %s
+            """,
+            (tid(), like, like, like, limit, offset),
+        )
+        return cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
 
 
 def get_movement_count(search=""):
     conn = get_db_connection()
     cur = conn.cursor()
-    like = f"%{search}%"
-    cur.execute(
-        """
-        SELECT COUNT(*) AS total
-        FROM stock_movements m
-        JOIN products p ON p.id = m.product_id
-        WHERE m.tenant_id=%s AND (p.name LIKE %s OR p.sku LIKE %s OR m.movement_type LIKE %s)
-        """,
-        (tid(), like, like, like),
-    )
-    total = cur.fetchone()["total"]
-    cur.close()
-    conn.close()
-    return total
+    try:
+        like = _movement_like(search)
+        cur.execute(
+            "SELECT COUNT(*) AS total " + _MOVEMENT_FROM,
+            (tid(), like, like, like),
+        )
+        return int(cur.fetchone()["total"] or 0)
+    finally:
+        cur.close()
+        conn.close()
 
 
 def _like(search):

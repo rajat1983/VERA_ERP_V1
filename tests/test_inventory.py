@@ -520,3 +520,191 @@ def test_staff_cannot_open_or_submit_adjustment(shops, monkeypatch):
     assert int(_product_id(tenant_a["id"], "STK-OUT1")["stock_qty"]) == 0
     assert not _movements(tenant_a["id"], product["id"])
     assert not _audits(tenant_a["id"], product["id"])
+
+
+def _move(cur, tenant_id, product_id, movement_type, qty, remarks):
+    cur.execute(
+        """
+        INSERT INTO stock_movements
+            (tenant_id, product_id, movement_type, quantity, reference_id, reference_type, remarks)
+        VALUES (%s, %s, %s, %s, %s, 'movement-test', %s)
+        """,
+        (tenant_id, product_id, movement_type, qty, product_id, remarks),
+    )
+
+
+def test_movement_history_is_tenant_safe_paginated_and_read_only(shops, monkeypatch):
+    tenant_a, tenant_b = shops
+    monkeypatch.setattr(
+        "models.subscription_model.access",
+        lambda _tid: {
+            "allowed": True,
+            "status": "active",
+            "tenant_status": "active",
+            "allow_pos": True,
+            "allow_production": True,
+            "allow_services": True,
+        },
+    )
+    fallback = _product_id(tenant_a["id"], "STK-FALL")
+    other = _product_id(tenant_b["id"], "STK-FALL")
+    before_qty = int(fallback["stock_qty"])
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        for role_name, username in (
+            ("admin", "stk_mv_admin"),
+            ("manager", "stk_mv_manager"),
+            ("staff", "stk_mv_staff"),
+        ):
+            _user(cur, tenant_a["id"], username, role_name)
+        conn.commit()
+        cur.execute("SELECT id FROM users WHERE username='stk_mv_admin'")
+        admin_id = cur.fetchone()["id"]
+    finally:
+        cur.close()
+        conn.close()
+    empty_history = _client(tenant_a["id"], admin_id, "admin").get("/stock-movements")
+    assert empty_history.status_code == 200
+    assert "No movements." in empty_history.get_data(as_text=True)
+    assert "Page 1 of 1" in empty_history.get_data(as_text=True)
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO products
+                (tenant_id, name, sku, stock_qty, cost_price, selling_price, reorder_level, low_stock_threshold, status)
+            VALUES (%s, %s, %s, 4, 1, 1, 0, 0, 'active')
+            """,
+            (tenant_a["id"], "Ink & Toner 100%", "SK&U_1"),
+        )
+        special_id = cur.lastrowid
+        for n in range(21):
+            _move(cur, tenant_a["id"], fallback["id"], "opening", 1, "ledger %02d" % n)
+        _move(cur, tenant_a["id"], special_id, "purchase", 2, "special buy")
+        _move(cur, tenant_a["id"], other["id"], "adjustment", 9, "cross tenant product")
+        _move(cur, tenant_b["id"], other["id"], "sale", -1, "shop b only")
+        conn.commit()
+        cur.execute("SELECT id FROM users WHERE username='stk_mv_manager'")
+        manager_id = cur.fetchone()["id"]
+        cur.execute("SELECT id FROM users WHERE username='stk_mv_staff'")
+        staff_id = cur.fetchone()["id"]
+    finally:
+        cur.close()
+        conn.close()
+
+    ctx = _ctx(tenant_a["id"])
+    try:
+        assert inventory_model.get_movement_count("") == 22
+        assert inventory_model.get_movement_count("Aaa Fallback") == 21
+        assert inventory_model.get_movement_count("STK-FALL") == 21
+        assert inventory_model.get_movement_count("opening") == 21
+        assert inventory_model.get_movement_count("purchase") == 1
+        assert inventory_model.get_movement_count("Ink & Toner") == 1
+        assert inventory_model.get_movement_count("100%") == 1
+        assert inventory_model.get_movement_count("SK&U_1") == 1
+        assert inventory_model.get_movement_count("shop b only") == 0
+        assert inventory_model.get_movement_count("no-such-movement") == 0
+        visible = inventory_model.get_movements("", 50, 0)
+        assert len(visible) == 22
+        assert all(row["product_name"] != other["id"] for row in visible)
+        names = {row["product_name"] for row in visible}
+        assert names == {"Aaa Fallback", "Ink & Toner 100%"}
+        assert "cross tenant product" not in {row["remarks"] for row in visible}
+        page_one = inventory_model.get_movements("", 20, 0)
+        page_two = inventory_model.get_movements("", 20, 20)
+        assert len(page_one) == 20
+        assert len(page_two) == 2
+        assert page_one[0]["product_name"] == "Ink & Toner 100%"
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_b["id"])
+    try:
+        rows = inventory_model.get_movements("", 50, 0)
+        assert inventory_model.get_movement_count("") == 1
+        assert len(rows) == 1
+        assert rows[0]["product_name"] == "Aaa Fallback"
+        assert rows[0]["remarks"] == "shop b only"
+        assert rows[0]["sku"] == "STK-FALL"
+    finally:
+        ctx.pop()
+
+    admin = _client(tenant_a["id"], admin_id, "admin")
+    loaded = admin.get("/stock-movements")
+    assert loaded.status_code == 200
+    body = loaded.get_data(as_text=True)
+    assert "Page 1 of 2" in body
+    assert "22 matching" in body
+    assert "Ink &amp; Toner 100%" in body
+    assert "shop b only" not in body
+    assert "cross tenant product" not in body
+    assert '<span class="page-link" aria-disabled="true">Previous</span>' in body
+    assert "Next</a>" in body
+
+    second = admin.get("/stock-movements?page=2").get_data(as_text=True)
+    assert "Page 2 of 2" in second
+    assert '<span class="page-link" aria-disabled="true">Next</span>' in second
+    assert "Previous</a>" in second
+
+    for raw in ("abc", "0", "-3"):
+        page = admin.get("/stock-movements?page=" + raw)
+        assert page.status_code == 200
+        assert "Page 1 of 2" in page.get_data(as_text=True)
+
+    far = admin.get("/stock-movements?page=999").get_data(as_text=True)
+    assert "Page 2 of 2" in far
+
+    special = admin.get("/stock-movements?q=Ink+%26+Toner+100%25")
+    assert special.status_code == 200
+    special_body = special.get_data(as_text=True)
+    assert "Page 1 of 1" in special_body
+    assert "1 matching" in special_body
+    assert "Ink &amp; Toner 100%" in special_body
+    assert "Aaa Fallback" not in special_body
+    assert 'value="Ink &amp; Toner 100%"' in special_body
+    typed = admin.get("/stock-movements?q=opening&page=2")
+    typed_body = typed.get_data(as_text=True)
+    assert "Page 2 of 2" in typed_body
+    assert "q=opening" in typed_body
+
+    empty = admin.get("/stock-movements?q=no-such-movement")
+    empty_body = empty.get_data(as_text=True)
+    assert empty.status_code == 200
+    assert "No movements match your search." in empty_body
+    assert "Page 1 of 1" in empty_body
+    assert "0 matching" in empty_body
+
+    for user_id, role in ((admin_id, "admin"), (manager_id, "manager"), (staff_id, "staff")):
+        client = _client(tenant_a["id"], user_id, role)
+        response = client.get("/stock-movements")
+        assert response.status_code == 200
+        assert "Page 1 of 2" in response.get_data(as_text=True)
+
+    assert int(_product_id(tenant_a["id"], "STK-FALL")["stock_qty"]) == before_qty
+
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO users (tenant_id, username, password_hash, role_id, is_active, status, email)
+            SELECT %s, 'stk_mv_b', password_hash, role_id, 1, 'active', 'stk_mv_b@vera.local'
+            FROM users WHERE id=%s
+            """,
+            (tenant_b["id"], admin_id),
+        )
+        b_user = cur.lastrowid
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    shop_b = _client(tenant_b["id"], b_user, "admin")
+    b_page = shop_b.get("/stock-movements")
+    assert b_page.status_code == 200
+    b_body = b_page.get_data(as_text=True)
+    assert "shop b only" in b_body
+    assert "Ink &amp; Toner" not in b_body
+    assert "Page 1 of 1" in b_body
+    assert "No movements match your search." in shop_b.get("/stock-movements?q=missing").get_data(as_text=True)
