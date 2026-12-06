@@ -146,6 +146,16 @@ def backfill_purchased_terms_on_cursor(cur):
             ),
             s.purchased_allow_services = IFNULL(s.purchased_allow_services, p.allow_services)
         WHERE LOWER(IFNULL(s.status, '')) <> 'pending'
+          AND (
+              s.purchased_max_users IS NULL
+              OR s.purchased_duration_days IS NULL
+              OR s.purchased_price_paise IS NULL
+              OR s.purchased_gst_rate IS NULL
+              OR s.purchased_extra_user_price_paise IS NULL
+              OR s.purchased_allow_pos IS NULL
+              OR s.purchased_allow_production IS NULL
+              OR s.purchased_allow_services IS NULL
+          )
         """
     )
     return cur.rowcount

@@ -8,6 +8,9 @@ USERS_MAX = 500
 GST_MIN = Decimal("0")
 GST_MAX = Decimal("100")
 PAISE_MAX = 2_147_483_647
+_TWO_PLACES = Decimal("0.01")
+_HUNDRED = Decimal(100)
+_MAX_RUPEES = Decimal(PAISE_MAX) / _HUNDRED
 
 
 def _reject_non_finite_text(raw, label):
@@ -20,47 +23,72 @@ def _reject_non_finite_text(raw, label):
     return text
 
 
-def parse_int(raw, label, minimum, maximum):
-    text = _reject_non_finite_text(raw, label)
+def _decimal_from_text(text, label):
     try:
         value = Decimal(text)
-    except InvalidOperation as exc:
+    except (InvalidOperation, ValueError) as exc:
         raise ValueError("Enter a valid %s." % label.lower()) from exc
-    if not value.is_finite() or value != value.to_integral_value():
-        raise ValueError("Enter a whole number for %s." % label.lower())
-    number = int(value)
-    if number < minimum or number > maximum:
-        raise ValueError("%s must be between %s and %s." % (label, minimum, maximum))
-    return number
+    try:
+        if not value.is_finite():
+            raise ValueError("Enter a valid %s." % label.lower())
+    except (InvalidOperation, OverflowError, ValueError) as exc:
+        if isinstance(exc, ValueError) and str(exc).startswith("Enter a valid"):
+            raise
+        raise ValueError("Enter a valid %s." % label.lower()) from exc
+    return value
+
+
+def _assert_at_most_two_decimals(value, label):
+    try:
+        quantized = value.quantize(_TWO_PLACES)
+    except (InvalidOperation, OverflowError) as exc:
+        raise ValueError("Enter a valid %s." % label.lower()) from exc
+    if quantized != value:
+        raise ValueError("%s can have at most two decimal places." % label)
+
+
+def parse_int(raw, label, minimum, maximum):
+    text = _reject_non_finite_text(raw, label)
+    value = _decimal_from_text(text, label)
+    try:
+        if value != value.to_integral_value():
+            raise ValueError("Enter a whole number for %s." % label.lower())
+        if value < minimum or value > maximum:
+            raise ValueError("%s must be between %s and %s." % (label, minimum, maximum))
+        return int(value)
+    except (InvalidOperation, OverflowError) as exc:
+        raise ValueError("Enter a valid %s." % label.lower()) from exc
 
 
 def parse_gst_rate(raw):
     text = _reject_non_finite_text(raw, "GST rate")
-    try:
-        value = Decimal(text)
-    except InvalidOperation as exc:
-        raise ValueError("Enter a valid GST rate.") from exc
-    if not value.is_finite():
-        raise ValueError("Enter a valid GST rate.")
+    value = _decimal_from_text(text, "GST rate")
+    _assert_at_most_two_decimals(value, "GST rate")
     if value < GST_MIN or value > GST_MAX:
         raise ValueError("GST rate must be between 0 and 100.")
-    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    try:
+        return value.quantize(_TWO_PLACES)
+    except (InvalidOperation, OverflowError) as exc:
+        raise ValueError("Enter a valid GST rate.") from exc
 
 
 def rupees_to_paise(raw, label):
     text = _reject_non_finite_text(raw, label)
-    try:
-        value = Decimal(text)
-    except InvalidOperation as exc:
-        raise ValueError("Enter a valid %s." % label.lower()) from exc
-    if not value.is_finite():
-        raise ValueError("Enter a valid %s." % label.lower())
+    value = _decimal_from_text(text, label)
+    _assert_at_most_two_decimals(value, label)
     if value < 0:
         raise ValueError("%s cannot be negative." % label)
-    paise = (value * Decimal(100)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-    if paise > Decimal(PAISE_MAX):
+    if value > _MAX_RUPEES:
         raise ValueError("%s is too large." % label)
-    return int(paise)
+    try:
+        paise = value * _HUNDRED
+        if paise != paise.to_integral_value():
+            raise ValueError("%s can have at most two decimal places." % label)
+        if paise > Decimal(PAISE_MAX):
+            raise ValueError("%s is too large." % label)
+        return int(paise)
+    except (InvalidOperation, OverflowError) as exc:
+        raise ValueError("Enter a valid %s." % label.lower()) from exc
 
 
 def paise_to_rupees_str(paise):

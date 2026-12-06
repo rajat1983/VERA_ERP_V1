@@ -19,7 +19,7 @@ from app import app
 from db import get_db_connection
 from models import platform_billing_model, subscription_model, tenant_model
 from utils.entitlements import from_access
-from utils.plan_validate import parse_plan_form, rupees_to_paise
+from utils.plan_validate import parse_gst_rate, parse_int, parse_plan_form, rupees_to_paise
 from utils.razorpay import quote_plan
 from utils.schema import ensure_schema
 from utils.test_db import assert_test_database
@@ -248,6 +248,54 @@ def test_invalid_duration_gst_price_users(env):
     assert b"Included users" in users.get_data()
 
 
+def test_valid_two_decimal_prices_and_gst():
+    assert rupees_to_paise("9000", "Price") == 900000
+    assert rupees_to_paise("9000.5", "Price") == 900050
+    assert rupees_to_paise("9000.50", "Price") == 900050
+    assert rupees_to_paise("9000.500", "Price") == 900050
+    assert parse_gst_rate("18") == Decimal("18.00")
+    assert parse_gst_rate("18.5") == Decimal("18.50")
+    assert parse_gst_rate("18.50") == Decimal("18.50")
+    parsed = parse_plan_form(
+        {
+            "name": "X",
+            "duration_days": "90",
+            "price_rupees": "9000.50",
+            "gst_rate": "18.50",
+            "max_users": "5",
+            "extra_user_price_rupees": "0.00",
+        }
+    )
+    assert parsed["price_paise"] == 900050
+    assert parsed["gst_rate"] == Decimal("18.50")
+
+
+def test_rejects_more_than_two_meaningful_decimal_places(env):
+    with pytest.raises(ValueError, match="two decimal places"):
+        rupees_to_paise("9000.501", "Price")
+    with pytest.raises(ValueError, match="two decimal places"):
+        rupees_to_paise("12.345", "Extra user price")
+    with pytest.raises(ValueError, match="two decimal places"):
+        parse_gst_rate("18.125")
+    with pytest.raises(ValueError, match="two decimal places"):
+        parse_gst_rate("18.001")
+    plan = env["plan"]
+    client = _client()
+    _platform_session(client, env["user_id"])
+    before = subscription_model.get_plan(plan["id"])
+    resp = client.post(
+        "/platform/plans/%s" % plan["id"],
+        data=_payload(plan, price_rupees="9000.501", gst_rate="18.125"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200
+    body = resp.get_data()
+    assert b"two decimal places" in body
+    assert b"9000.501" in body
+    saved = subscription_model.get_plan(plan["id"])
+    assert int(saved["price_paise"]) == int(before["price_paise"])
+
+
 def test_nan_infinity_and_excessive_numeric_inputs():
     with pytest.raises(ValueError):
         parse_plan_form({"name": "X", "duration_days": "NaN", "price_rupees": "1", "gst_rate": "18", "max_users": "5", "extra_user_price_rupees": "0"})
@@ -259,6 +307,36 @@ def test_nan_infinity_and_excessive_numeric_inputs():
         parse_plan_form({"name": "X", "duration_days": "99999", "price_rupees": "1", "gst_rate": "18", "max_users": "5", "extra_user_price_rupees": "0"})
     with pytest.raises(ValueError):
         parse_plan_form({"name": "X", "duration_days": "90", "price_rupees": "1", "gst_rate": "nan", "max_users": "5", "extra_user_price_rupees": "0"})
+    with pytest.raises(ValueError):
+        rupees_to_paise("1e1000", "Price")
+    with pytest.raises(ValueError):
+        rupees_to_paise("1e-20", "Price")
+    with pytest.raises(ValueError):
+        parse_int("1e20", "Duration", 1, 3650)
+    with pytest.raises(ValueError):
+        parse_gst_rate("1e100")
+    with pytest.raises(ValueError):
+        parse_plan_form(
+            {
+                "name": "X",
+                "duration_days": "90",
+                "price_rupees": "12.3.4",
+                "gst_rate": "18",
+                "max_users": "5",
+                "extra_user_price_rupees": "0",
+            }
+        )
+    with pytest.raises(ValueError):
+        parse_plan_form(
+            {
+                "name": "X",
+                "duration_days": "abc",
+                "price_rupees": "1",
+                "gst_rate": "18",
+                "max_users": "5",
+                "extra_user_price_rupees": "0",
+            }
+        )
 
 
 def test_extra_user_pricing(env):
@@ -454,6 +532,91 @@ def test_backfill_null_purchased_terms_and_idempotency(env):
     access = subscription_model.access(tenant["id"])
     assert int(access["included_users"]) == 9
     assert bool(access["allow_pos"]) == bool(plan["allow_pos"])
+
+
+def test_backfill_incomplete_only_and_populated_terms_unchanged(env):
+    from datetime import date, timedelta
+
+    plan = env["plan"]
+    tenant_full = tenant_model.create_tenant("Plan Shop", shop_code=SHOP_CODE)
+    tenant_partial = tenant_model.create_tenant("Plan Shop B", shop_code=SHOP_CODE_B)
+    ends = date.today() + timedelta(days=int(plan["duration_days"]))
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO subscriptions (
+                tenant_id, plan_id, status, starts_on, ends_on, grace_days,
+                purchased_max_users, purchased_duration_days, purchased_price_paise,
+                purchased_gst_rate, purchased_extra_user_price_paise,
+                purchased_allow_pos, purchased_allow_production, purchased_allow_services
+            )
+            VALUES (%s, %s, 'active', %s, %s, 7, 9, 11, 12345, 5.50, 99, 0, 0, 0)
+            """,
+            (tenant_full["id"], plan["id"], date.today(), ends),
+        )
+        cur.execute(
+            """
+            INSERT INTO subscriptions (
+                tenant_id, plan_id, status, starts_on, ends_on, grace_days,
+                purchased_max_users, purchased_duration_days
+            )
+            VALUES (%s, %s, 'active', %s, %s, 7, 8, NULL)
+            """,
+            (tenant_partial["id"], plan["id"], date.today(), ends),
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    first = subscription_model.backfill_purchased_terms()
+    assert first >= 1
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT purchased_max_users, purchased_duration_days, purchased_price_paise,
+                   purchased_gst_rate, purchased_extra_user_price_paise,
+                   purchased_allow_pos
+            FROM subscriptions WHERE tenant_id=%s
+            """,
+            (tenant_full["id"],),
+        )
+        full = cur.fetchone()
+        assert int(full["purchased_max_users"]) == 9
+        assert int(full["purchased_duration_days"]) == 11
+        assert int(full["purchased_price_paise"]) == 12345
+        assert Decimal(str(full["purchased_gst_rate"])) == Decimal("5.50")
+        assert int(full["purchased_extra_user_price_paise"]) == 99
+        assert int(full["purchased_allow_pos"]) == 0
+        cur.execute(
+            """
+            SELECT purchased_max_users, purchased_duration_days, purchased_price_paise
+            FROM subscriptions WHERE tenant_id=%s
+            """,
+            (tenant_partial["id"],),
+        )
+        partial = cur.fetchone()
+        assert int(partial["purchased_max_users"]) == 8
+        assert int(partial["purchased_duration_days"]) == int(plan["duration_days"])
+        assert int(partial["purchased_price_paise"]) == int(plan["price_paise"])
+    finally:
+        cur.close()
+        conn.close()
+    second = subscription_model.backfill_purchased_terms()
+    assert second == 0
+    subscription_model.update_plan(
+        plan["id"],
+        parse_plan_form(_payload(plan, max_users="2", duration_days="10", price_rupees="1.00")),
+    )
+    access_full = subscription_model.access(tenant_full["id"])
+    assert int(access_full["included_users"]) == 9
+    sub_full = subscription_model.get_for_tenant(tenant_full["id"])
+    assert int(sub_full["duration_days"]) == 11
+    access_partial = subscription_model.access(tenant_partial["id"])
+    assert int(access_partial["included_users"]) == 8
 
 
 def test_payment_activation_recovers_after_apply_paid_failure(env, monkeypatch):
