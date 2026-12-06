@@ -304,18 +304,37 @@ def test_platform_shop_counts(isolation):
 def test_platform_vs_shop_routes():
     from app import app
 
-    client = app.test_client()
-    shop_hit = client.get("/platform/", follow_redirects=False)
-    assert shop_hit.status_code in (302, 403)
-    with client.session_transaction() as sess:
-        sess["platform_user_id"] = 1
-        sess["_csrf"] = "x"
-    home = client.get("/platform/", follow_redirects=False)
-    assert home.status_code == 200
-    shops = client.get("/platform/shops", follow_redirects=False)
-    assert shops.status_code == 200
-    erp = client.get("/products", follow_redirects=False)
-    assert erp.status_code in (302, 403)
+    ensure_schema()
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO platform_users (email, username, password_hash, full_name, is_active)
+            VALUES (%s, %s, %s, %s, 1)
+            """,
+            ("iso-platform@vera.local", "isoplat", generate_password_hash("secret12secret"), "Iso Platform"),
+        )
+        conn.commit()
+        user_id = cur.lastrowid
+        client = app.test_client()
+        shop_hit = client.get("/platform/", follow_redirects=False)
+        assert shop_hit.status_code in (302, 403)
+        with client.session_transaction() as sess:
+            sess["platform_user_id"] = user_id
+            sess["platform_session_version"] = 1
+            sess["_csrf"] = "x"
+        home = client.get("/platform/", follow_redirects=False)
+        assert home.status_code == 200
+        shops = client.get("/platform/shops", follow_redirects=False)
+        assert shops.status_code == 200
+        erp = client.get("/products", follow_redirects=False)
+        assert erp.status_code in (302, 403)
+    finally:
+        cur.execute("DELETE FROM platform_users WHERE email=%s", ("iso-platform@vera.local",))
+        conn.commit()
+        cur.close()
+        conn.close()
 
 
 def test_totals_still_pass():

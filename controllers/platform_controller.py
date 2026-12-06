@@ -230,8 +230,12 @@ def shop_status(id):
 @platform_bp.route("/settings", methods=["GET", "POST"])
 def settings():
     account = platform_user_model.get_by_id(session.get("platform_user_id"))
+    display = platform_settings_model.get_all()
     if request.method == "POST":
-        intent = (request.form.get("intent") or "settings").strip()
+        intent = (request.form.get("intent") or "").strip()
+        if intent not in ("settings", "account", "password"):
+            flash("That action is not allowed.", "danger")
+            return redirect(url_for("platform.settings"))
         if intent == "password":
             try:
                 platform_user_model.change_own_password(
@@ -240,10 +244,21 @@ def settings():
                     request.form.get("new_password"),
                     request.form.get("confirm_password"),
                 )
-                write_audit("UPDATE", "platform", "user", session.get("platform_user_id"), "password")
-                flash("Super Admin password updated.", "success")
+                write_audit(
+                    "UPDATE",
+                    "platform",
+                    "user",
+                    session.get("platform_user_id"),
+                    "password",
+                )
+                session.clear()
+                flash("Super Admin password updated. Sign in again.", "success")
+                return redirect(url_for("platform.login"))
             except ValueError as exc:
                 flash(str(exc), "danger")
+            except Exception:
+                logger.exception("Super Admin password update failed")
+                flash("Could not update the password. Try again.", "danger")
             return redirect(url_for("platform.settings"))
         if intent == "account":
             try:
@@ -254,25 +269,48 @@ def settings():
                 if saved:
                     session["platform_email"] = saved["email"]
                     session["full_name"] = saved.get("full_name") or saved["email"]
-                write_audit("UPDATE", "platform", "user", session.get("platform_user_id"), "email")
+                write_audit(
+                    "UPDATE",
+                    "platform",
+                    "user",
+                    session.get("platform_user_id"),
+                    "email",
+                )
                 flash("Super Admin email updated.", "success")
             except ValueError as exc:
                 flash(str(exc), "danger")
+            except Exception:
+                logger.exception("Super Admin email update failed")
+                flash("Could not update the email. Try again.", "danger")
             return redirect(url_for("platform.settings"))
-        platform_settings_model.save(
-            {
-                "default_grace_days": request.form.get("default_grace_days") or "7",
-                "razorpay_key_id": request.form.get("razorpay_key_id") or "",
-                "razorpay_key_secret": request.form.get("razorpay_key_secret") or "",
-                "razorpay_webhook_secret": request.form.get("razorpay_webhook_secret") or "",
-                "platform_gstin": request.form.get("platform_gstin") or "",
-                "support_email": request.form.get("support_email") or "",
-            }
-        )
-        flash("Platform settings saved.", "success")
-        return redirect(url_for("platform.settings"))
+        try:
+            payload = platform_settings_model.parse_settings_form(request.form)
+            changed = platform_settings_model.save(payload)
+            names = ",".join(changed) if changed else "none"
+            write_audit("UPDATE", "platform", "settings", None, names)
+            flash("Platform settings saved.", "success")
+            return redirect(url_for("platform.settings"))
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            display.update(
+                {
+                    "default_grace_days": request.form.get("default_grace_days") or display.get("default_grace_days"),
+                    "support_email": request.form.get("support_email") or "",
+                    "platform_gstin": request.form.get("platform_gstin") or "",
+                    "razorpay_key_id": request.form.get("razorpay_key_id") or "",
+                }
+            )
+            return render_template(
+                "platform/settings.html",
+                settings=display,
+                account=account,
+            )
+        except Exception:
+            logger.exception("Platform settings save failed")
+            flash("Could not save settings. Try again.", "danger")
+            return redirect(url_for("platform.settings"))
     return render_template(
         "platform/settings.html",
-        settings=platform_settings_model.get_all(),
+        settings=display,
         account=account,
     )

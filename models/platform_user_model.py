@@ -1,8 +1,41 @@
 import os
+import re
 
+from pymysql.err import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from db import get_db_connection
+
+EMAIL_MAX = 120
+PASSWORD_MIN = 12
+PASSWORD_MAX = 128
+USERNAME_MAX = 80
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[A-Za-z]{2,24}$")
+
+_WEAK_BOOTSTRAP_PASSWORDS = {
+    "platform123",
+    "password",
+    "admin123",
+    "changeme",
+    "secret",
+}
+
+_WEAK_PASSWORDS = _WEAK_BOOTSTRAP_PASSWORDS | {
+    "password123",
+    "password1234",
+    "password12345",
+    "123456789012",
+    "123456781234",
+    "qwertyuiopas",
+    "qwertyuiop",
+    "admin123456",
+    "letmein12345",
+    "welcome12345",
+    "changeme1234",
+    "veraerp12345",
+    "superadmin12",
+    "abcdefghijkl",
+}
 
 
 def authenticate(email, password):
@@ -14,7 +47,8 @@ def authenticate(email, password):
     try:
         cur.execute(
             """
-            SELECT id, email, username, password_hash, full_name, is_active
+            SELECT id, email, username, password_hash, full_name, is_active,
+                   IFNULL(session_version, 1) AS session_version
             FROM platform_users
             WHERE email=%s
             LIMIT 1
@@ -30,15 +64,6 @@ def authenticate(email, password):
     finally:
         cur.close()
         conn.close()
-
-
-_WEAK_BOOTSTRAP_PASSWORDS = {
-    "platform123",
-    "password",
-    "admin123",
-    "changeme",
-    "secret",
-}
 
 
 def bootstrap_from_env():
@@ -60,7 +85,7 @@ def bootstrap_from_env():
         cur.execute("SELECT id FROM platform_users LIMIT 1")
         if cur.fetchone():
             return None
-        username = email.split("@")[0][:80] or "platform"
+        username = email.split("@")[0][:USERNAME_MAX] or "platform"
         cur.execute(
             """
             INSERT INTO platform_users (email, username, password_hash, full_name, is_active)
@@ -84,7 +109,8 @@ def get_by_id(user_id):
     try:
         cur.execute(
             """
-            SELECT id, email, username, full_name, is_active
+            SELECT id, email, username, full_name, is_active,
+                   IFNULL(session_version, 1) AS session_version
             FROM platform_users
             WHERE id=%s
             LIMIT 1
@@ -97,14 +123,24 @@ def get_by_id(user_id):
         conn.close()
 
 
-def change_own_password(user_id, current_password, new_password, confirm_password=None):
-    new_password = (new_password or "").strip()
-    if confirm_password is not None and new_password != (confirm_password or "").strip():
+def validate_password(new_password, confirm_password=None):
+    password = new_password or ""
+    if confirm_password is not None and password != (confirm_password or ""):
         raise ValueError("New password and confirmation do not match.")
-    if len(new_password) < 8:
-        raise ValueError("New password must be at least 8 characters.")
-    if new_password.lower() in _WEAK_BOOTSTRAP_PASSWORDS:
+    if len(password) < PASSWORD_MIN:
+        raise ValueError("New password must be at least %s characters." % PASSWORD_MIN)
+    if len(password) > PASSWORD_MAX:
+        raise ValueError("New password must be %s characters or fewer." % PASSWORD_MAX)
+    lowered = password.lower()
+    if lowered in _WEAK_PASSWORDS or lowered.strip() in _WEAK_PASSWORDS:
         raise ValueError("Choose a stronger password.")
+    if len(set(password)) < 4:
+        raise ValueError("Choose a stronger password.")
+    return password
+
+
+def change_own_password(user_id, current_password, new_password, confirm_password=None):
+    password = validate_password(new_password, confirm_password)
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -118,13 +154,20 @@ def change_own_password(user_id, current_password, new_password, confirm_passwor
         if not check_password_hash(user["password_hash"], current_password or ""):
             raise ValueError("Current password is incorrect.")
         cur.execute(
-            "UPDATE platform_users SET password_hash=%s WHERE id=%s",
-            (generate_password_hash(new_password), user_id),
+            """
+            UPDATE platform_users
+            SET password_hash=%s, session_version=IFNULL(session_version, 1) + 1
+            WHERE id=%s
+            """,
+            (generate_password_hash(password), user_id),
         )
         conn.commit()
     except ValueError:
         conn.rollback()
         raise
+    except IntegrityError:
+        conn.rollback()
+        raise ValueError("Could not update the password.") from None
     except Exception:
         conn.rollback()
         raise
@@ -133,9 +176,29 @@ def change_own_password(user_id, current_password, new_password, confirm_passwor
         conn.close()
 
 
+def _unique_username(cur, email, user_id):
+    base = (email.split("@")[0] or "platform")[:USERNAME_MAX]
+    candidate = base
+    cur.execute(
+        "SELECT id FROM platform_users WHERE username=%s AND id <> %s",
+        (candidate, user_id),
+    )
+    if not cur.fetchone():
+        return candidate
+    suffix = "-%s" % user_id
+    candidate = (base[: USERNAME_MAX - len(suffix)] + suffix)[:USERNAME_MAX]
+    cur.execute(
+        "SELECT id FROM platform_users WHERE username=%s AND id <> %s",
+        (candidate, user_id),
+    )
+    if cur.fetchone():
+        raise ValueError("That sign-in name is already in use.")
+    return candidate
+
+
 def set_login_email(user_id, email):
     email = (email or "").strip().lower()
-    if not email or "@" not in email:
+    if not email or len(email) > EMAIL_MAX or not EMAIL_RE.match(email):
         raise ValueError("Enter a valid email.")
     conn = get_db_connection()
     cur = conn.cursor()
@@ -146,7 +209,7 @@ def set_login_email(user_id, email):
         )
         if cur.fetchone():
             raise ValueError("That email is already in use.")
-        username = email.split("@")[0][:80] or "platform"
+        username = _unique_username(cur, email, user_id)
         cur.execute(
             "UPDATE platform_users SET email=%s, username=%s WHERE id=%s",
             (email, username, user_id),
@@ -158,10 +221,12 @@ def set_login_email(user_id, email):
     except ValueError:
         conn.rollback()
         raise
+    except IntegrityError:
+        conn.rollback()
+        raise ValueError("That email is already in use.") from None
     except Exception:
         conn.rollback()
         raise
     finally:
         cur.close()
         conn.close()
-

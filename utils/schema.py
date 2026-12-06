@@ -840,11 +840,19 @@ def _ensure_tenants(cur):
                 password_hash VARCHAR(255) NOT NULL,
                 full_name VARCHAR(120) DEFAULT NULL,
                 is_active TINYINT(1) NOT NULL DEFAULT 1,
+                session_version INT NOT NULL DEFAULT 1,
                 created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE KEY uq_platform_users_email (email),
                 UNIQUE KEY uq_platform_users_username (username)
             )
             """
+        )
+    if _has_table(cur, "platform_users"):
+        _add_column(
+            cur,
+            "platform_users",
+            "session_version",
+            "session_version INT NOT NULL DEFAULT 1",
         )
 
     cur.execute("SELECT id FROM tenants WHERE shop_code=%s", ("SHOP0001",))
@@ -1578,10 +1586,23 @@ def _ensure_billing(cur):
             """
             CREATE TABLE platform_settings (
                 setting_key VARCHAR(80) NOT NULL PRIMARY KEY,
-                setting_value VARCHAR(255) NOT NULL
+                setting_value VARCHAR(768) NOT NULL
             )
             """
         )
+    if _has_table(cur, "platform_settings"):
+        cur.execute(
+            """
+            SELECT CHARACTER_MAXIMUM_LENGTH AS n
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME='platform_settings'
+              AND COLUMN_NAME='setting_value'
+            """
+        )
+        col = cur.fetchone()
+        if col and int(col["n"] or 0) < 768:
+            cur.execute("ALTER TABLE platform_settings MODIFY setting_value VARCHAR(768) NOT NULL")
     cur.execute(
         "INSERT IGNORE INTO platform_settings (setting_key, setting_value) VALUES ('default_grace_days', '7')"
     )
@@ -1596,6 +1617,10 @@ def _ensure_billing(cur):
             "INSERT IGNORE INTO platform_settings (setting_key, setting_value) VALUES (%s, %s)",
             (key, value),
         )
+    if _has_table(cur, "platform_settings"):
+        from models.platform_settings_model import migrate_plaintext_secrets_on_cursor
+
+        migrate_plaintext_secrets_on_cursor(cur)
     if not _has_table(cur, "platform_invoices"):
         cur.execute(
             """

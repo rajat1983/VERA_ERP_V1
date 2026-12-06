@@ -150,7 +150,12 @@ def _platform_session_ok():
     if not user_id:
         return False
     user = platform_user_model.get_by_id(int(user_id))
-    return bool(user and user.get("is_active") not in (0, "0", False))
+    if not user or user.get("is_active") in (0, "0", False):
+        return False
+    cookie_ver = session.get("platform_session_version")
+    if cookie_ver is None:
+        cookie_ver = 1
+    return int(user.get("session_version") or 1) == int(cookie_ver)
 
 
 def _shop_session_ok(tenant_id):

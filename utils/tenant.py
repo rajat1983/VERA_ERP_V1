@@ -47,4 +47,5 @@ def bind_platform_session(platform_user):
     session["platform_email"] = platform_user["email"]
     session["full_name"] = platform_user.get("full_name") or platform_user["email"]
     session["role"] = "platform"
+    session["platform_session_version"] = int(platform_user.get("session_version") or 1)
     session.permanent = True

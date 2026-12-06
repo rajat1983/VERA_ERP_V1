@@ -397,13 +397,31 @@ def test_deactivated_user_session_is_cleared(shops):
 def test_platform_not_gated_by_shop_subscription(shops):
     from app import app
 
-    client = app.test_client()
-    with client.session_transaction() as sess:
-        sess["platform_user_id"] = 1
-        sess["_csrf"] = "x"
-        sess["_last_seen"] = time.time()
-    home = client.get("/platform/", follow_redirects=False)
-    assert home.status_code == 200
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO platform_users (email, username, password_hash, full_name, is_active)
+            VALUES (%s, %s, %s, %s, 1)
+            """,
+            ("p1-platform@vera.local", "p1plat", generate_password_hash("secret12secret"), "P1 Platform"),
+        )
+        conn.commit()
+        user_id = cur.lastrowid
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["platform_user_id"] = user_id
+            sess["platform_session_version"] = 1
+            sess["_csrf"] = "x"
+            sess["_last_seen"] = time.time()
+        home = client.get("/platform/", follow_redirects=False)
+        assert home.status_code == 200
+    finally:
+        cur.execute("DELETE FROM platform_users WHERE email=%s", ("p1-platform@vera.local",))
+        conn.commit()
+        cur.close()
+        conn.close()
 
 
 def test_production_mode_rejects_insecure_defaults(monkeypatch):
