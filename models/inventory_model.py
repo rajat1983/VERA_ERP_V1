@@ -1,6 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from db import get_db_connection
+from utils.audit import write_audit_on_cursor
 from utils.product_validate import effective_stock_threshold_sql, low_stock_predicate_sql
 from utils.tenant import tid
 
@@ -164,8 +165,25 @@ def get_low_stock(search=""):
     return rows
 
 
+def _adjustment_detail(product, direction, quantity, previous, new_qty, reason):
+    name = (product.get("name") or "")[:80]
+    detail = "id=%s name=%s direction=%s qty=%s previous=%s new=%s reason=%s" % (
+        product["id"],
+        name,
+        direction.upper(),
+        quantity,
+        previous,
+        new_qty,
+        reason[:180],
+    )
+    return detail[:500]
+
+
 def adjust_stock(product_id, direction, quantity, reason):
-    quantity = int(quantity)
+    try:
+        quantity = int(quantity)
+    except (TypeError, ValueError):
+        raise ValueError("Quantity must be a whole number greater than zero.") from None
     if quantity <= 0:
         raise ValueError("Quantity must be greater than zero.")
     if direction not in ("in", "out"):
@@ -185,7 +203,8 @@ def adjust_stock(product_id, direction, quantity, reason):
         product = cur.fetchone()
         if not product:
             raise ValueError("Product not found.")
-        new_qty = int(product["stock_qty"] or 0) + delta
+        previous = int(product["stock_qty"] or 0)
+        new_qty = previous + delta
         if new_qty < 0:
             raise ValueError("Adjustment would make stock negative.")
         cur.execute(
@@ -199,6 +218,14 @@ def adjust_stock(product_id, direction, quantity, reason):
             VALUES (%s, %s, 'adjustment', %s, %s, 'adjustment', %s)
             """,
             (tid(), product_id, delta, product_id, reason[:255]),
+        )
+        write_audit_on_cursor(
+            cur,
+            "STOCK_ADJUSTMENT",
+            "inventory",
+            "product",
+            product["id"],
+            _adjustment_detail(product, direction, quantity, previous, new_qty, reason),
         )
         conn.commit()
         return new_qty

@@ -1,3 +1,4 @@
+import threading
 import time
 from decimal import Decimal
 
@@ -305,3 +306,217 @@ def test_stock_page_pagination_empty_search_and_staff_cannot_adjust(shops, monke
         data={"csrf_token": "tok", "product_id": "1", "direction": "in", "quantity": "1", "reason": "nope"},
     )
     assert denied.status_code == 403
+
+
+def _product_id(tenant_id, sku):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT id, stock_qty FROM products WHERE tenant_id=%s AND sku=%s",
+            (tenant_id, sku),
+        )
+        return cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _movements(tenant_id, product_id):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT movement_type, quantity, remarks
+            FROM stock_movements
+            WHERE tenant_id=%s AND product_id=%s
+            ORDER BY id
+            """,
+            (tenant_id, product_id),
+        )
+        return cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _audits(tenant_id, product_id):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT action, module, entity, detail
+            FROM audit_log
+            WHERE tenant_id=%s AND entity='product' AND entity_id=%s AND action='STOCK_ADJUSTMENT'
+            ORDER BY id
+            """,
+            (tenant_id, product_id),
+        )
+        return cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def test_adjust_in_and_out_commit_stock_movement_and_audit(shops):
+    tenant_a, tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        product = _product_id(tenant_a["id"], "STK-FALL")
+        pid = product["id"]
+        new_qty = inventory_model.adjust_stock(pid, "in", "5", "received recount")
+        assert new_qty == 7
+        saved = _product_id(tenant_a["id"], "STK-FALL")
+        assert int(saved["stock_qty"]) == 7
+        movements = _movements(tenant_a["id"], pid)
+        assert len(movements) == 1
+        assert movements[0]["movement_type"] == "adjustment"
+        assert int(movements[0]["quantity"]) == 5
+        assert movements[0]["remarks"] == "received recount"
+        audits = _audits(tenant_a["id"], pid)
+        assert len(audits) == 1
+        detail = audits[0]["detail"]
+        assert audits[0]["module"] == "inventory"
+        assert "direction=IN" in detail
+        assert "qty=5" in detail
+        assert "previous=2" in detail
+        assert "new=7" in detail
+        assert "Aaa Fallback" in detail
+        assert "id=%s" % pid in detail
+        assert "received recount" in detail
+        assert len(detail) <= 500
+
+        new_qty = inventory_model.adjust_stock(pid, "out", 3, "damaged")
+        assert new_qty == 4
+        assert int(_product_id(tenant_a["id"], "STK-FALL")["stock_qty"]) == 4
+        movements = _movements(tenant_a["id"], pid)
+        assert len(movements) == 2
+        assert int(movements[1]["quantity"]) == -3
+        out_detail = _audits(tenant_a["id"], pid)[1]["detail"]
+        assert "direction=OUT" in out_detail
+        assert "previous=7" in out_detail
+        assert "new=4" in out_detail
+        assert "damaged" in out_detail
+    finally:
+        ctx.pop()
+
+    ctx = _ctx(tenant_b["id"])
+    try:
+        with pytest.raises(ValueError, match="not found"):
+            inventory_model.adjust_stock(pid, "out", 1, "other shop")
+        assert int(_product_id(tenant_a["id"], "STK-FALL")["stock_qty"]) == 4
+        assert not _movements(tenant_b["id"], pid)
+    finally:
+        ctx.pop()
+
+
+def test_adjust_rejects_bad_quantity_negative_stock_and_missing_product(shops):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        product = _product_id(tenant_a["id"], "STK-FALL")
+        pid = product["id"]
+        for bad in (0, -2, "0", "-4", "abc", None, ""):
+            with pytest.raises(ValueError):
+                inventory_model.adjust_stock(pid, "in", bad, "bad qty")
+        with pytest.raises(ValueError, match="negative"):
+            inventory_model.adjust_stock(pid, "out", 3, "too many")
+        with pytest.raises(ValueError, match="Reason"):
+            inventory_model.adjust_stock(pid, "in", 1, "   ")
+        with pytest.raises(ValueError, match="not found"):
+            inventory_model.adjust_stock(999999321, "in", 1, "missing")
+        assert int(_product_id(tenant_a["id"], "STK-FALL")["stock_qty"]) == 2
+        assert not _movements(tenant_a["id"], pid)
+        assert not _audits(tenant_a["id"], pid)
+    finally:
+        ctx.pop()
+
+
+def test_adjust_audit_failure_rolls_back_stock_and_movement(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    ctx = _ctx(tenant_a["id"])
+    try:
+        product = _product_id(tenant_a["id"], "STK-EOK")
+        pid = product["id"]
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("audit down")
+
+        monkeypatch.setattr(inventory_model, "write_audit_on_cursor", boom)
+        with pytest.raises(RuntimeError, match="audit down"):
+            inventory_model.adjust_stock(pid, "in", 4, "should vanish")
+        assert int(_product_id(tenant_a["id"], "STK-EOK")["stock_qty"]) == 5
+        assert not _movements(tenant_a["id"], pid)
+        assert not _audits(tenant_a["id"], pid)
+    finally:
+        ctx.pop()
+
+
+def test_concurrent_adjustments_do_not_overwrite(shops):
+    tenant_a, _tenant_b = shops
+    product = _product_id(tenant_a["id"], "STK-H01")
+    pid = product["id"]
+    errors = []
+
+    def _add(label):
+        local = _ctx(tenant_a["id"])
+        try:
+            inventory_model.adjust_stock(pid, "in", 1, label)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            local.pop()
+
+    first = threading.Thread(target=_add, args=("parallel-a",))
+    second = threading.Thread(target=_add, args=("parallel-b",))
+    first.start()
+    second.start()
+    first.join(8)
+    second.join(8)
+    assert errors == []
+    assert int(_product_id(tenant_a["id"], "STK-H01")["stock_qty"]) == 22
+    quantities = sorted(int(row["quantity"]) for row in _movements(tenant_a["id"], pid))
+    assert quantities == [1, 1]
+    assert len(_audits(tenant_a["id"], pid)) == 2
+
+
+def test_staff_cannot_open_or_submit_adjustment(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    monkeypatch.setattr(
+        "models.subscription_model.access",
+        lambda _tid: {
+            "allowed": True,
+            "status": "active",
+            "tenant_status": "active",
+            "allow_pos": True,
+            "allow_production": True,
+            "allow_services": True,
+        },
+    )
+    product = _product_id(tenant_a["id"], "STK-OUT1")
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        staff_id = _user(cur, tenant_a["id"], "stk_staff_only", "staff")
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    staff = _client(tenant_a["id"], staff_id, "staff")
+    assert staff.get("/stock/adjust").status_code == 403
+    denied = staff.post(
+        "/stock/adjust",
+        data={
+            "csrf_token": "tok",
+            "product_id": str(product["id"]),
+            "direction": "in",
+            "quantity": "4",
+            "reason": "staff should not",
+        },
+    )
+    assert denied.status_code == 403
+    assert int(_product_id(tenant_a["id"], "STK-OUT1")["stock_qty"]) == 0
+    assert not _movements(tenant_a["id"], product["id"])
+    assert not _audits(tenant_a["id"], product["id"])

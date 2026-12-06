@@ -3,7 +3,6 @@ from datetime import date
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 
 from models import inventory_model, product_model
-from utils.audit import write_audit
 from utils.product_validate import parse_page
 
 inventory_bp = Blueprint("inventory", __name__)
@@ -51,14 +50,6 @@ def adjust_stock():
                 request.form.get("direction", "in"),
                 request.form.get("quantity", 0),
                 request.form.get("reason", ""),
-            )
-            write_audit(
-                "STOCK_ADJUSTMENT",
-                "inventory",
-                "product",
-                int(request.form["product_id"]),
-                request.form.get("reason", "")[:200],
-                critical=True,
             )
             flash("Stock adjustment saved.", "success")
             return redirect(url_for("inventory.stock_on_hand"))
