@@ -6,10 +6,6 @@ date >> $LOG
 
 set +e
 
-if [ -x /var/www/html/.venv/bin/python3 ] && [ -f /var/www/html/requirements.txt ]; then
-  /var/www/html/.venv/bin/python3 -m pip install -q -r /var/www/html/requirements.txt >> $LOG 2>&1 || true
-fi
-
 # Start Ollama if not running
 if ! ss -tulpen | grep -q 11434; then
   echo "Starting Ollama..." >> $LOG

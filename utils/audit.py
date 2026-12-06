@@ -1,5 +1,5 @@
 import time
-from flask import request, session
+from flask import has_request_context, request, session
 
 from db import get_db_connection
 
@@ -41,33 +41,48 @@ def clear_failures():
     _FAILS.pop(_fail_key(), None)
 
 
+def _audit_values(action, module, entity, entity_id, detail):
+    tenant_id = None
+    actor_type = "shop"
+    user_id = None
+    username = None
+    ip = ""
+    if has_request_context():
+        tenant_id = session.get("tenant_id")
+        actor_type = "platform" if session.get("platform_user_id") and not session.get("user_id") else "shop"
+        user_id = session.get("user_id") or session.get("platform_user_id")
+        username = session.get("username") or session.get("platform_email")
+        ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "")[:45]
+    return (
+        tenant_id,
+        user_id,
+        username,
+        actor_type,
+        action,
+        module,
+        entity,
+        entity_id,
+        (detail or "")[:500],
+        ip,
+    )
+
+
+def write_audit_on_cursor(cur, action, module, entity=None, entity_id=None, detail=None):
+    cur.execute(
+        """
+        INSERT INTO audit_log
+            (tenant_id, user_id, username, actor_type, action, module, entity, entity_id, detail, ip)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        _audit_values(action, module, entity, entity_id, detail),
+    )
+
+
 def write_audit(action, module, entity=None, entity_id=None, detail=None, critical=False):
-    tenant_id = session.get("tenant_id")
-    actor_type = "platform" if session.get("platform_user_id") and not session.get("user_id") else "shop"
-    user_id = session.get("user_id") or session.get("platform_user_id")
-    username = session.get("username") or session.get("platform_email")
     try:
         conn = get_db_connection()
         cur = conn.cursor()
-        cur.execute(
-            """
-            INSERT INTO audit_log
-                (tenant_id, user_id, username, actor_type, action, module, entity, entity_id, detail, ip)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                tenant_id,
-                user_id,
-                username,
-                actor_type,
-                action,
-                module,
-                entity,
-                entity_id,
-                (detail or "")[:500],
-                (request.headers.get("X-Forwarded-For") or request.remote_addr or "")[:45],
-            ),
-        )
+        write_audit_on_cursor(cur, action, module, entity, entity_id, detail)
         conn.commit()
         cur.close()
         conn.close()

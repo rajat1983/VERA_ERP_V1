@@ -243,13 +243,7 @@ def settings():
                     request.form.get("current_password"),
                     request.form.get("new_password"),
                     request.form.get("confirm_password"),
-                )
-                write_audit(
-                    "UPDATE",
-                    "platform",
-                    "user",
-                    session.get("platform_user_id"),
-                    "password",
+                    record_audit=True,
                 )
                 session.clear()
                 flash("Super Admin password updated. Sign in again.", "success")
@@ -265,17 +259,11 @@ def settings():
                 saved = platform_user_model.set_login_email(
                     session.get("platform_user_id"),
                     request.form.get("email"),
+                    record_audit=True,
                 )
                 if saved:
                     session["platform_email"] = saved["email"]
                     session["full_name"] = saved.get("full_name") or saved["email"]
-                write_audit(
-                    "UPDATE",
-                    "platform",
-                    "user",
-                    session.get("platform_user_id"),
-                    "email",
-                )
                 flash("Super Admin email updated.", "success")
             except ValueError as exc:
                 flash(str(exc), "danger")
@@ -285,9 +273,7 @@ def settings():
             return redirect(url_for("platform.settings"))
         try:
             payload = platform_settings_model.parse_settings_form(request.form)
-            changed = platform_settings_model.save(payload)
-            names = ",".join(changed) if changed else "none"
-            write_audit("UPDATE", "platform", "settings", None, names)
+            platform_settings_model.save(payload, record_audit=True)
             flash("Platform settings saved.", "success")
             return redirect(url_for("platform.settings"))
         except ValueError as exc:

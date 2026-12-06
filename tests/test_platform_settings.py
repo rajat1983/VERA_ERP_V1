@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import logging
+import os
 import sys
 import time
 from types import ModuleType
@@ -22,7 +23,8 @@ from db import get_db_connection
 from models import platform_settings_model, platform_user_model
 from utils.razorpay import verify_checkout_signature, verify_webhook_signature
 from utils.schema import ensure_schema
-from utils.settings_crypto import ENC_PREFIX, is_encrypted
+from utils.security import assert_production_safe
+from utils.settings_crypto import ENC_PREFIX, decrypt_secret, is_encrypted
 from utils.test_db import assert_test_database
 
 PLATFORM_EMAIL = "platform-settings-test@vera.local"
@@ -110,6 +112,7 @@ def env(monkeypatch):
     _cleanup()
     user_id = _insert_user(PLATFORM_EMAIL, "platset")
     yield {"user_id": user_id, "snapshot": snapshot}
+    os.environ["VERA_ENV"] = "development"
     _restore_settings(snapshot)
     _cleanup()
 
@@ -509,3 +512,161 @@ def test_encrypted_secrets_work_with_razorpay_signatures(env):
     wh = hmac.new(b"webhook-secret", body, hashlib.sha256).hexdigest()
     assert verify_webhook_signature(body, wh)
     assert not verify_webhook_signature(body, "nope")
+
+
+def _production_env(monkeypatch, enc_key="vera-prod-settings-encryption-key"):
+    monkeypatch.setenv("VERA_ENV", "production")
+    monkeypatch.setenv("VERA_AUTH", "1")
+    monkeypatch.setenv("FLASK_DEBUG", "0")
+    monkeypatch.setenv("SECRET_KEY", "a-long-unique-production-secret")
+    if not (os.environ.get("DB_HOST") or "").strip():
+        monkeypatch.setenv("DB_HOST", "db")
+    if not (os.environ.get("DB_USER") or "").strip():
+        monkeypatch.setenv("DB_USER", "db")
+    if not (os.environ.get("DB_PASSWORD") or "").strip():
+        monkeypatch.setenv("DB_PASSWORD", "db")
+    if not (os.environ.get("DB_NAME") or "").strip():
+        monkeypatch.setenv("DB_NAME", "db")
+    if enc_key is None:
+        monkeypatch.delenv("SETTINGS_ENCRYPTION_KEY", raising=False)
+    else:
+        monkeypatch.setenv("SETTINGS_ENCRYPTION_KEY", enc_key)
+
+
+def test_production_startup_without_encryption_key(monkeypatch):
+    _production_env(monkeypatch, enc_key=None)
+    with pytest.raises(SystemExit) as exc:
+        assert_production_safe()
+    assert "SETTINGS_ENCRYPTION_KEY" in str(exc.value)
+
+
+def test_production_startup_with_invalid_encryption_key(monkeypatch):
+    _production_env(monkeypatch, enc_key="short")
+    with pytest.raises(SystemExit):
+        assert_production_safe()
+    _production_env(monkeypatch, enc_key="x" * 44)
+    with pytest.raises(SystemExit):
+        assert_production_safe()
+    _production_env(monkeypatch, enc_key="ddev-local-only-settings-encryption-key")
+    with pytest.raises(SystemExit):
+        assert_production_safe()
+
+
+def test_production_rejects_plaintext_credential_fallback(env, monkeypatch):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO platform_settings (setting_key, setting_value)
+            VALUES ('razorpay_key_secret', 'prod-plain-secret')
+            ON DUPLICATE KEY UPDATE setting_value='prod-plain-secret'
+            """
+        )
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    monkeypatch.setenv("VERA_ENV", "production")
+    monkeypatch.setenv("DB_HOST", os.environ.get("DB_HOST") or "db")
+    monkeypatch.setenv("DB_PORT", os.environ.get("DB_PORT") or "3306")
+    monkeypatch.setenv("DB_USER", os.environ.get("DB_USER") or "db")
+    monkeypatch.setenv("DB_PASSWORD", os.environ.get("DB_PASSWORD") or "db")
+    monkeypatch.setenv("DB_NAME", os.environ.get("DB_NAME") or "db")
+    with pytest.raises(ValueError):
+        decrypt_secret("prod-plain-secret")
+    with pytest.raises(ValueError):
+        platform_settings_model.get_value("razorpay_key_secret")
+    with pytest.raises(SystemExit) as exc:
+        platform_settings_model.assert_production_secrets_migrated()
+    assert "Plaintext Razorpay" in str(exc.value)
+
+
+def test_local_development_configuration(env, monkeypatch):
+    monkeypatch.setenv("VERA_ENV", "development")
+    monkeypatch.delenv("SETTINGS_ENCRYPTION_KEY", raising=False)
+    assert_production_safe()
+    assert decrypt_secret("dev-plain-secret") == "dev-plain-secret"
+    with pytest.raises(ValueError):
+        platform_settings_model.save(
+            platform_settings_model.parse_settings_form(
+                _settings_payload(razorpay_key_secret="new-dev-secret")
+            )
+        )
+
+
+def test_encrypted_credentials_readable_after_restart_same_key(env, monkeypatch):
+    platform_settings_model.save(
+        platform_settings_model.parse_settings_form(
+            _settings_payload(razorpay_key_secret="restart-secret-ok", razorpay_webhook_secret="restart-wh-ok")
+        )
+    )
+    monkeypatch.setenv("SETTINGS_ENCRYPTION_KEY", ENC_KEY)
+    assert platform_settings_model.get_value("razorpay_key_secret") == "restart-secret-ok"
+    assert platform_settings_model.get_value("razorpay_webhook_secret") == "restart-wh-ok"
+    monkeypatch.setenv("SETTINGS_ENCRYPTION_KEY", "a-different-settings-key-xx")
+    with pytest.raises(ValueError):
+        platform_settings_model.get_value("razorpay_key_secret")
+    monkeypatch.setenv("SETTINGS_ENCRYPTION_KEY", ENC_KEY)
+    assert platform_settings_model.get_value("razorpay_key_secret") == "restart-secret-ok"
+
+
+def test_audit_failure_rolls_back_security_sensitive_updates(env, monkeypatch):
+    from db import get_db_connection as real_conn
+
+    def failing_audit_conn():
+        conn = real_conn()
+        orig_cursor = conn.cursor
+
+        def cursor(*args, **kwargs):
+            cur = orig_cursor(*args, **kwargs)
+            orig_execute = cur.execute
+
+            def execute(sql, args=None):
+                text = " ".join(sql.split())
+                if "INSERT INTO audit_log" in text:
+                    raise RuntimeError("audit down")
+                if args is None:
+                    return orig_execute(sql)
+                return orig_execute(sql, args)
+
+            cur.execute = execute
+            return cur
+
+        conn.cursor = cursor
+        return conn
+
+    monkeypatch.setattr(platform_settings_model, "get_db_connection", failing_audit_conn)
+    monkeypatch.setattr(platform_user_model, "get_db_connection", failing_audit_conn)
+    client = _client()
+    _session(client, env["user_id"])
+    before_grace = platform_settings_model.get_value("default_grace_days")
+    settings_resp = client.post(
+        "/platform/settings",
+        data=_settings_payload(default_grace_days="33"),
+        follow_redirects=True,
+    )
+    assert b"Could not save settings" in settings_resp.get_data()
+    assert platform_settings_model.get_value("default_grace_days") == before_grace
+    email_resp = client.post(
+        "/platform/settings",
+        data={"csrf_token": "tok", "intent": "account", "email": "new-audit@vera.local"},
+        follow_redirects=True,
+    )
+    assert b"Could not update the email" in email_resp.get_data()
+    saved = platform_user_model.get_by_id(env["user_id"])
+    assert saved["email"] == PLATFORM_EMAIL
+    pw_resp = client.post(
+        "/platform/settings",
+        data={
+            "csrf_token": "tok",
+            "intent": "password",
+            "current_password": PASSWORD,
+            "new_password": NEW_PASSWORD,
+            "confirm_password": NEW_PASSWORD,
+        },
+        follow_redirects=True,
+    )
+    assert b"Could not update the password" in pw_resp.get_data()
+    assert platform_user_model.authenticate(PLATFORM_EMAIL, PASSWORD)
+    assert not platform_user_model.authenticate(PLATFORM_EMAIL, NEW_PASSWORD)

@@ -17,11 +17,12 @@ composer_version: "2"
 web_environment:
   - FLASK_DEBUG=1
   - SECRET_KEY=ddev-local-only-not-for-production
-  - SETTINGS_ENCRYPTION_KEY=ddev-local-only-settings-encryption-key
   - MAIL_SERVER=127.0.0.1
   - MAIL_PORT=1025
-  # PLATFORM_BOOTSTRAP_* belongs in gitignored .ddev/config.local.yaml
-  # Copy .ddev/config.local.yaml.example, set a unique password, then ddev restart.
+  # SETTINGS_ENCRYPTION_KEY and PLATFORM_BOOTSTRAP_* belong in gitignored
+  # .ddev/config.local.yaml. Copy .ddev/config.local.yaml.example, set unique
+  # values, then ddev restart. Never commit real keys.
+  # Install Python packages with: ddev install-python-deps
 corepack_enable: false
 web_extra_exposed_ports:
     - name: flask

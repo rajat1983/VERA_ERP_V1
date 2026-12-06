@@ -5,6 +5,7 @@ from pymysql.err import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from db import get_db_connection
+from utils.audit import write_audit_on_cursor
 
 EMAIL_MAX = 120
 PASSWORD_MIN = 12
@@ -139,7 +140,7 @@ def validate_password(new_password, confirm_password=None):
     return password
 
 
-def change_own_password(user_id, current_password, new_password, confirm_password=None):
+def change_own_password(user_id, current_password, new_password, confirm_password=None, record_audit=False):
     password = validate_password(new_password, confirm_password)
     conn = get_db_connection()
     cur = conn.cursor()
@@ -161,6 +162,8 @@ def change_own_password(user_id, current_password, new_password, confirm_passwor
             """,
             (generate_password_hash(password), user_id),
         )
+        if record_audit:
+            write_audit_on_cursor(cur, "UPDATE", "platform", "user", user_id, "password")
         conn.commit()
     except ValueError:
         conn.rollback()
@@ -196,7 +199,7 @@ def _unique_username(cur, email, user_id):
     return candidate
 
 
-def set_login_email(user_id, email):
+def set_login_email(user_id, email, record_audit=False):
     email = (email or "").strip().lower()
     if not email or len(email) > EMAIL_MAX or not EMAIL_RE.match(email):
         raise ValueError("Enter a valid email.")
@@ -216,6 +219,8 @@ def set_login_email(user_id, email):
         )
         if cur.rowcount == 0:
             raise ValueError("Account not found.")
+        if record_audit:
+            write_audit_on_cursor(cur, "UPDATE", "platform", "user", user_id, "email")
         conn.commit()
         return get_by_id(user_id)
     except ValueError:

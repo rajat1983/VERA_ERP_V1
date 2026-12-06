@@ -27,3 +27,12 @@ def assert_production_safe():
     for name in ("DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME"):
         if not (os.environ.get(name) or "").strip():
             raise SystemExit("%s must be set when VERA_ENV=production." % name)
+    from utils.settings_crypto import ENV_KEY, production_encryption_key_usable
+
+    if not production_encryption_key_usable():
+        raise SystemExit(
+            "%s must be a valid encryption key when VERA_ENV=production. "
+            "Do not generate a key automatically. Set it in the environment, "
+            "back up the database, migrate plaintext Razorpay credentials, then start."
+            % ENV_KEY
+        )

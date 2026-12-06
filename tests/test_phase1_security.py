@@ -443,6 +443,7 @@ def test_production_mode_rejects_insecure_defaults(monkeypatch):
         assert_production_safe()
     monkeypatch.setenv("VERA_AUTH", "1")
     monkeypatch.setenv("FLASK_DEBUG", "0")
+    monkeypatch.setenv("SETTINGS_ENCRYPTION_KEY", "vera-prod-settings-encryption-key")
     assert_production_safe()
 
 

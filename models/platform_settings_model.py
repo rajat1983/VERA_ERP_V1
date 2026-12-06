@@ -4,6 +4,7 @@ import re
 from pymysql.err import IntegrityError
 
 from db import get_db_connection
+from utils.audit import write_audit_on_cursor
 from utils.plan_validate import parse_int
 from utils.settings_crypto import decrypt_secret, encrypt_secret, encryption_configured, is_encrypted
 
@@ -126,7 +127,7 @@ def _store_secret(value):
     return encrypt_secret(value)
 
 
-def save(values):
+def save(values, record_audit=False):
     conn = get_db_connection()
     cur = conn.cursor()
     changed = []
@@ -152,6 +153,15 @@ def save(values):
                 ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)
                 """,
                 (key, value),
+            )
+        if record_audit:
+            write_audit_on_cursor(
+                cur,
+                "UPDATE",
+                "platform",
+                "settings",
+                None,
+                ",".join(changed) if changed else "none",
             )
         conn.commit()
         return changed
@@ -186,6 +196,31 @@ def migrate_plaintext_secrets_on_cursor(cur):
         )
         changed += 1
     return changed
+
+
+def plaintext_secret_keys(cur=None):
+    rows = _load_map(cur)
+    found = []
+    for key in SECRET_KEYS:
+        stored = (rows.get(key) or "").strip()
+        if stored and not is_encrypted(stored):
+            found.append(key)
+    return found
+
+
+def assert_production_secrets_migrated():
+    from utils.security import is_production
+
+    if not is_production():
+        return
+    leftover = plaintext_secret_keys()
+    if leftover:
+        raise SystemExit(
+            "Plaintext Razorpay credentials remain (%s). "
+            "Set SETTINGS_ENCRYPTION_KEY, back up the database, migrate existing "
+            "credentials, verify encrypted storage, then start production."
+            % ",".join(leftover)
+        )
 
 
 def razorpay_configured():

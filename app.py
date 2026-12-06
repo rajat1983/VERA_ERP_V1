@@ -81,6 +81,11 @@ try:
     ensure_roles_users()
     user_model.ensure_default_admin()
     platform_user_model.bootstrap_from_env()
+    from models.platform_settings_model import assert_production_secrets_migrated
+
+    assert_production_secrets_migrated()
+except SystemExit:
+    raise
 except Exception:
     logging.exception("Mandatory schema or bootstrap failed")
     raise SystemExit("Schema initialization failed.")

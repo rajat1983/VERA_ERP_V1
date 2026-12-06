@@ -1,0 +1,10 @@
+# Copy to .ddev/config.local.yaml (gitignored) and run: ddev restart
+# Never commit real encryption keys, bootstrap passwords, or this file.
+
+web_environment:
+  # Separate from SECRET_KEY. Fernet key (44 chars) or a secret of 16+ characters.
+  # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+  - SETTINGS_ENCRYPTION_KEY=replace-with-a-fernet-or-long-random-key
+  # Used only when platform_users is empty.
+  # - PLATFORM_BOOTSTRAP_EMAIL=you@example.com
+  # - PLATFORM_BOOTSTRAP_PASSWORD=

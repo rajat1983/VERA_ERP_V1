@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+## Description: Install Python packages from requirements.txt into .venv
+## Usage: install-python-deps
+## Example: ddev install-python-deps
+set -euo pipefail
+cd /var/www/html
+if [ ! -x .venv/bin/python3 ]; then
+  python3 -m venv .venv
+fi
+.venv/bin/python3 -m pip install -r requirements.txt
