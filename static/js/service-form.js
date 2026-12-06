@@ -151,6 +151,10 @@
                 Swal.fire({ icon: "warning", title: "Category name is required." });
                 return;
             }
+            if (name.length > 80) {
+                Swal.fire({ icon: "warning", title: "Category name is too long." });
+                return;
+            }
             saveBtn.disabled = true;
             fetch("/services/categories/quick-add", {
                 method: "POST",

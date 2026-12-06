@@ -594,13 +594,16 @@ def _ensure_services(cur):
             """
             CREATE TABLE services (
                 id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
                 name VARCHAR(160) NOT NULL,
                 category VARCHAR(80) DEFAULT NULL,
                 unit VARCHAR(40) NOT NULL DEFAULT 'page',
                 price DECIMAL(12,2) NOT NULL DEFAULT 0,
                 is_active TINYINT(1) NOT NULL DEFAULT 1,
                 created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_services_tenant_name (tenant_id, name),
+                KEY idx_services_tenant (tenant_id)
             )
             """
         )
@@ -609,20 +612,16 @@ def _ensure_services(cur):
             """
             CREATE TABLE service_categories (
                 id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                name VARCHAR(80) NOT NULL UNIQUE,
-                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP
+                tenant_id INT NOT NULL,
+                name VARCHAR(80) NOT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_service_categories_tenant_name (tenant_id, name),
+                KEY idx_service_categories_tenant (tenant_id)
             )
             """
         )
-    if _has_table(cur, "services"):
-        cur.execute(
-            """
-            INSERT IGNORE INTO service_categories (name)
-            SELECT DISTINCT TRIM(category)
-            FROM services
-            WHERE category IS NOT NULL AND TRIM(category) <> ''
-            """
-        )
+    # Tenant-scoped seeding runs from ensure_service_uniques after any leftover
+    # global UNIQUE(name) on service_categories is dropped.
 
 
 def apply_tenant_id_mapping(cur, default_id=None):
@@ -1129,6 +1128,117 @@ def ensure_product_category_uniques(cur):
     return report
 
 
+def _ci_name_duplicate_groups(cur, table):
+    """Duplicate (tenant_id, LOWER(name)) groups. Never delete or merge rows."""
+    if not _has_table(cur, table) or not _has_column(cur, table, "tenant_id") or not _has_column(
+        cur, table, "name"
+    ):
+        return []
+    cur.execute(
+        f"""
+        SELECT tenant_id, LOWER(name) AS lname, COUNT(*) AS n
+        FROM `{table}`
+        WHERE name IS NOT NULL AND TRIM(name) <> ''
+        GROUP BY tenant_id, LOWER(name)
+        HAVING n > 1
+        """
+    )
+    groups = list(cur.fetchall() or [])
+    detailed = []
+    for group in groups:
+        cur.execute(
+            f"""
+            SELECT id, name FROM `{table}`
+            WHERE tenant_id=%s AND LOWER(name)=%s
+            ORDER BY id
+            """,
+            (group["tenant_id"], group["lname"]),
+        )
+        rows = cur.fetchall() or []
+        item = dict(group)
+        item["name"] = rows[0]["name"] if rows else group["lname"]
+        item["ids"] = [row["id"] for row in rows]
+        detailed.append(item)
+        _log.warning(
+            "%s duplicate tenant_id=%s name=%s count=%s ids=%s. "
+            "Rows were not deleted or merged.",
+            table,
+            item.get("tenant_id"),
+            item.get("name"),
+            item.get("n"),
+            item["ids"],
+        )
+    return detailed
+
+
+def _seed_service_categories_from_services(cur):
+    if not _has_table(cur, "services") or not _has_table(cur, "service_categories"):
+        return
+    if _has_column(cur, "service_categories", "tenant_id") and _has_column(cur, "services", "tenant_id"):
+        if _single_column_unique_index_names(cur, "service_categories", "name"):
+            return
+        cur.execute(
+            """
+            INSERT IGNORE INTO service_categories (tenant_id, name)
+            SELECT DISTINCT s.tenant_id, TRIM(s.category)
+            FROM services s
+            WHERE s.category IS NOT NULL AND TRIM(s.category) <> ''
+              AND s.tenant_id IS NOT NULL AND s.tenant_id <> 0
+            """
+        )
+
+
+def ensure_service_uniques(cur):
+    """Tenant-scoped service and category uniqueness. Idempotent; never merge rows."""
+    report = {
+        "services": {
+            "index_name": "uq_services_tenant_name",
+            "index_present": False,
+            "status": "missing",
+            "duplicates": [],
+        },
+        "service_categories": {
+            "index_name": "uq_service_categories_tenant_name",
+            "index_present": False,
+            "status": "missing",
+            "duplicates": [],
+        },
+    }
+    for table, key in (("services", "services"), ("service_categories", "service_categories")):
+        info = report[key]
+        if not _has_table(cur, table):
+            continue
+        if not _has_column(cur, table, "tenant_id"):
+            info["status"] = "waiting_for_tenant_id"
+            continue
+        info["duplicates"] = _ci_name_duplicate_groups(cur, table)
+        if info["duplicates"]:
+            info["status"] = "blocked_by_duplicates"
+            continue
+        created = _ensure_unique_if_clean(
+            cur,
+            table,
+            info["index_name"],
+            ("tenant_id", "name"),
+            on_duplicates=_log_lookup_duplicates,
+        )
+        present = _index_exists(cur, table, info["index_name"])
+        info["index_present"] = bool(present)
+        if present:
+            info["status"] = "present"
+            if table == "service_categories":
+                _drop_single_column_uniques(
+                    cur,
+                    "service_categories",
+                    "name",
+                    {"uq_service_categories_tenant_name"},
+                )
+                _seed_service_categories_from_services(cur)
+        elif not created:
+            info["status"] = "missing"
+    return report
+
+
 def ensure_purchase_invoice_uniques(cur):
     """Tenant-scoped vendor invoice uniqueness. Never delete or merge duplicates."""
     index_name, columns = PURCHASE_INVOICE_UNIQUE
@@ -1364,6 +1474,7 @@ def _ensure_safe_tenant_uniques(cur):
         ):
             _drop_index(cur, "pos_sessions", "uq_pos_session_user_day")
     ensure_product_category_uniques(cur)
+    ensure_service_uniques(cur)
     ensure_purchase_invoice_uniques(cur)
 
 
