@@ -148,6 +148,20 @@ def signup():
     return redirect(url_for("auth.login"))
 
 
+@auth_bp.route("/setup/<token>", methods=["GET", "POST"])
+def setup_password(token):
+    if request.method == "POST":
+        try:
+            user_model.complete_password_setup(token, request.form.get("password"))
+            flash("Your password is set. You can sign in now.", "success")
+            return redirect(url_for("auth.login"))
+        except ValueError as exc:
+            flash(str(exc), "warning")
+        except Exception:
+            flash("Could not set the password.", "danger")
+    return render_template("auth/setup.html")
+
+
 @auth_bp.route("/activate/<token>")
 def activate(token):
     try:

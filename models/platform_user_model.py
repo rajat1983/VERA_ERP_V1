@@ -110,7 +110,7 @@ def get_by_id(user_id):
     try:
         cur.execute(
             """
-            SELECT id, email, username, full_name, is_active,
+            SELECT id, email, username, full_name, mobile, is_active,
                    IFNULL(session_version, 1) AS session_version
             FROM platform_users
             WHERE id=%s
@@ -197,6 +197,64 @@ def _unique_username(cur, email, user_id):
     if cur.fetchone():
         raise ValueError("That sign-in name is already in use.")
     return candidate
+
+
+def update_profile(user_id, full_name, username, email, mobile, record_audit=False):
+    full_name = (full_name or "").strip()
+    username = (username or "").strip()
+    email = (email or "").strip().lower()
+    mobile = re.sub(r"[\s\-()]+", "", (mobile or "").strip())
+    if not full_name or len(full_name) > 120:
+        raise ValueError("Enter the Super Admin name.")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,80}", username):
+        raise ValueError("Username must be 3 to 80 letters, numbers, dots, or dashes.")
+    if not email or len(email) > EMAIL_MAX or not EMAIL_RE.match(email):
+        raise ValueError("Enter a valid email.")
+    if mobile and not re.fullmatch(r"\+?\d{8,15}", mobile):
+        raise ValueError("Enter a valid mobile number.")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT id FROM platform_users WHERE email=%s AND id <> %s",
+            (email, user_id),
+        )
+        if cur.fetchone():
+            raise ValueError("That email is already in use.")
+        cur.execute(
+            "SELECT id FROM platform_users WHERE username=%s AND id <> %s",
+            (username, user_id),
+        )
+        if cur.fetchone():
+            raise ValueError("That username is already in use.")
+        cur.execute(
+            """
+            UPDATE platform_users
+            SET full_name=%s, username=%s, email=%s, mobile=%s
+            WHERE id=%s
+            """,
+            (full_name, username, email, mobile or None, user_id),
+        )
+        if cur.rowcount == 0:
+            cur.execute("SELECT id FROM platform_users WHERE id=%s", (user_id,))
+            if not cur.fetchone():
+                raise ValueError("Account not found.")
+        if record_audit:
+            write_audit_on_cursor(cur, "UPDATE", "platform", "user", user_id, "profile")
+        conn.commit()
+        return get_by_id(user_id)
+    except ValueError:
+        conn.rollback()
+        raise
+    except IntegrityError:
+        conn.rollback()
+        raise ValueError("That email or username is already in use.") from None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
 
 
 def set_login_email(user_id, email, record_audit=False):

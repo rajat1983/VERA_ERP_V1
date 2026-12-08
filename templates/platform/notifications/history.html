@@ -1,0 +1,41 @@
+{% extends "platform/layout.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Notification history — VERA Platform{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Notification history</h1>
+    <p>Pending, sent, and failed deliveries. Activation links are not stored.</p>
+  </div>
+  <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('notifications.index') }}">Templates</a>
+</div>
+<div class="page-card">
+  <div class="table-responsive">
+    <table class="table vera-table mb-0">
+      <thead><tr><th>When</th><th>Shop</th><th>Template</th><th>Recipient</th><th>Status</th><th>Error</th><th></th></tr></thead>
+      <tbody>
+        {% for row in logs %}
+        <tr>
+          <td>{{ row.created_at }}</td>
+          <td>{{ row.shop_code or '—' }}</td>
+          <td>{{ row.template_name }}</td>
+          <td>{{ row.recipient }}</td>
+          <td>{{ row.status }}</td>
+          <td>{{ row.error_message or '' }}</td>
+          <td>
+            {% if row.status != 'sent' %}
+            <form method="post" action="{{ url_for('notifications.retry', log_id=row.id) }}">
+              {{ csrf_input() }}
+              <button class="btn btn-sm btn-outline-primary" type="submit">Retry</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7"><div class="empty-state">No notifications yet.</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

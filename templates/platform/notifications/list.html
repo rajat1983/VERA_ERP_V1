@@ -1,0 +1,44 @@
+{% extends "platform/layout.html" %}
+{% block title %}Notifications — VERA Platform{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Notifications</h1>
+    <p>Email templates for platform events. Shop registration is live. Other events are reserved.</p>
+  </div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-outline-primary btn-sm" href="{{ url_for('notifications.history') }}">History</a>
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('notifications.email_settings') }}">Email settings</a>
+  </div>
+</div>
+<div class="page-card mb-3">
+  <div class="table-responsive">
+    <table class="table vera-table mb-0">
+      <thead><tr><th>Template</th><th>Event</th><th>Recipient</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for item in templates %}
+        <tr>
+          <td>{{ item.name }}</td>
+          <td><code>{{ item.event_code }}</code></td>
+          <td>{{ item.recipient_kind }}</td>
+          <td>{% if item.is_enabled %}<span class="badge text-bg-success">Enabled</span>{% else %}<span class="badge text-bg-secondary">Disabled</span>{% endif %}</td>
+          <td class="text-end"><a href="{{ url_for('notifications.edit', template_id=item.id) }}">Edit</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5"><div class="empty-state">No templates.</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+<div class="page-card">
+  <div class="page-card-title">Event catalogue</div>
+  <div class="card-body">
+    <ul class="mb-0">
+      {% for event in events %}
+      <li><code>{{ event.code }}</code> — {{ event.label }}{% if not event.is_live %} <span class="text-muted">(not sent yet)</span>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,55 @@
+{% extends "platform/layout.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Email settings — VERA Platform{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Email settings</h1>
+    <p>SMTP is optional. Leave it off to use the server mail relay. The password is never shown again.</p>
+  </div>
+</div>
+<form method="post" class="page-card" style="max-width:720px">
+  {{ csrf_input() }}
+  <div class="card-body">
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" id="is_enabled" name="is_enabled" value="1" {% if settings.is_enabled %}checked{% endif %}>
+      <label class="form-check-label" for="is_enabled">Use these SMTP settings</label>
+    </div>
+    <div class="row g-2">
+      <div class="col-md-8">
+        <label class="form-label" for="smtp_host">Host</label>
+        <input class="form-control form-control-sm" id="smtp_host" name="smtp_host" maxlength="120" value="{{ settings.smtp_host or '' }}">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="smtp_port">Port</label>
+        <input class="form-control form-control-sm" id="smtp_port" name="smtp_port" type="number" min="1" max="65535" value="{{ settings.smtp_port or 587 }}">
+      </div>
+      <div class="col-md-6">
+        <label class="form-label" for="smtp_username">Username</label>
+        <input class="form-control form-control-sm" id="smtp_username" name="smtp_username" maxlength="120" value="{{ settings.smtp_username or '' }}" autocomplete="off">
+      </div>
+      <div class="col-md-6">
+        <label class="form-label" for="smtp_password">Password</label>
+        <input class="form-control form-control-sm" id="smtp_password" name="smtp_password" type="password" value="" maxlength="256" placeholder="{{ 'Saved' if settings.has_password else 'Not set' }}" autocomplete="new-password">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="encryption">Encryption</label>
+        <select class="form-select form-select-sm" id="encryption" name="encryption">
+          {% for mode in ('starttls', 'ssl', 'none') %}
+          <option value="{{ mode }}" {% if (settings.encryption or 'starttls') == mode %}selected{% endif %}>{{ mode }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="from_email">Sender email</label>
+        <input class="form-control form-control-sm" id="from_email" name="from_email" type="email" maxlength="120" value="{{ settings.from_email or '' }}">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="from_name">Sender name</label>
+        <input class="form-control form-control-sm" id="from_name" name="from_name" maxlength="80" value="{{ settings.from_name or '' }}">
+      </div>
+    </div>
+    <button class="btn btn-primary btn-sm mt-3" type="submit">Save email settings</button>
+  </div>
+</form>
+{% endblock %}

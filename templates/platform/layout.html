@@ -20,6 +20,8 @@
         <a class="platform-nav-link{% if path == '/platform/' or path == '/platform' %} is-active{% endif %}" href="{{ url_for('platform.home') }}">Overview</a>
         <a class="platform-nav-link{% if '/shops' in path %} is-active{% endif %}" href="{{ url_for('platform.shops') }}">Shops</a>
         <a class="platform-nav-link{% if '/plans' in path %} is-active{% endif %}" href="{{ url_for('platform.plans') }}">Plans</a>
+        <a class="platform-nav-link{% if path.startswith('/platform/notifications') %} is-active{% endif %}" href="{{ url_for('notifications.index') }}">Notifications</a>
+        <a class="platform-nav-link{% if path.startswith('/platform/profile') %} is-active{% endif %}" href="{{ url_for('platform.profile') }}">Profile</a>
         <a class="platform-nav-link{% if path.startswith('/platform/settings') %} is-active{% endif %}" href="{{ url_for('platform.settings') }}">Settings</a>
       </nav>
     </div>

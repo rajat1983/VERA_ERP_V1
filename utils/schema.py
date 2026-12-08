@@ -461,6 +461,7 @@ def ensure_schema():
         _ensure_pos(cur)
         _ensure_services(cur)
         _ensure_tenants(cur)
+        _ensure_notifications(cur)
         backfill_exclusive_purchase_line_totals(cur)
 
         conn.commit()
@@ -853,6 +854,7 @@ def _ensure_tenants(cur):
             "session_version",
             "session_version INT NOT NULL DEFAULT 1",
         )
+        _add_column(cur, "platform_users", "mobile", "mobile VARCHAR(20) DEFAULT NULL")
 
     cur.execute("SELECT id FROM tenants WHERE shop_code=%s", ("SHOP0001",))
     default = cur.fetchone()
@@ -1825,6 +1827,131 @@ def _ensure_billing(cur):
         )
     # Do not auto-activate Q12. New tenants stay without a paid subscription
     # until Super Admin activates a plan or Razorpay payment is verified.
+
+
+def _ensure_notifications(cur):
+    _add_column(cur, "platform_users", "mobile", "mobile VARCHAR(20) DEFAULT NULL")
+    if not _has_table(cur, "notification_events"):
+        cur.execute(
+            """
+            CREATE TABLE notification_events (
+                code VARCHAR(40) NOT NULL PRIMARY KEY,
+                label VARCHAR(80) NOT NULL,
+                description VARCHAR(255) DEFAULT NULL,
+                is_live TINYINT(1) NOT NULL DEFAULT 0
+            )
+            """
+        )
+    if not _has_table(cur, "notification_templates"):
+        cur.execute(
+            """
+            CREATE TABLE notification_templates (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                event_code VARCHAR(40) NOT NULL,
+                name VARCHAR(80) NOT NULL,
+                recipient_kind VARCHAR(20) NOT NULL,
+                subject VARCHAR(200) NOT NULL,
+                body_html MEDIUMTEXT NOT NULL,
+                is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                KEY idx_notification_templates_event (event_code)
+            )
+            """
+        )
+    if not _has_table(cur, "notification_logs"):
+        cur.execute(
+            """
+            CREATE TABLE notification_logs (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                event_code VARCHAR(40) NOT NULL,
+                template_id INT NOT NULL,
+                tenant_id INT DEFAULT NULL,
+                recipient VARCHAR(120) NOT NULL,
+                subject VARCHAR(200) NOT NULL,
+                status VARCHAR(20) NOT NULL,
+                error_message VARCHAR(500) DEFAULT NULL,
+                attempts INT NOT NULL DEFAULT 0,
+                sent_at DATETIME DEFAULT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_notification_once (event_code, template_id, tenant_id),
+                KEY idx_notification_logs_status (status, id)
+            )
+            """
+        )
+    if not _has_table(cur, "email_settings"):
+        cur.execute(
+            """
+            CREATE TABLE email_settings (
+                id TINYINT NOT NULL PRIMARY KEY,
+                is_enabled TINYINT(1) NOT NULL DEFAULT 0,
+                smtp_host VARCHAR(120) DEFAULT NULL,
+                smtp_port INT NOT NULL DEFAULT 587,
+                smtp_username VARCHAR(120) DEFAULT NULL,
+                smtp_password VARCHAR(768) DEFAULT NULL,
+                encryption VARCHAR(20) NOT NULL DEFAULT 'starttls',
+                from_email VARCHAR(120) DEFAULT NULL,
+                from_name VARCHAR(80) DEFAULT NULL
+            )
+            """
+        )
+        cur.execute("INSERT INTO email_settings (id, is_enabled) VALUES (1, 0)")
+    events = (
+        ("SHOP_REGISTERED", "Shop registered", "Shop admin and Super Admin emails after the first subscription activation.", 1),
+        ("SUBSCRIPTION_ACTIVATED", "Subscription activated", "Reserved for a later notification.", 0),
+        ("SUBSCRIPTION_EXPIRY_REMINDER", "Subscription expiry reminder", "Reserved for a later notification.", 0),
+        ("SUBSCRIPTION_EXPIRED", "Subscription expired", "Reserved for a later notification.", 0),
+        ("SUBSCRIPTION_RENEWED", "Subscription renewed", "Reserved for a later notification.", 0),
+        ("PAYMENT_SUCCESS", "Payment success", "Reserved for a later notification.", 0),
+        ("PAYMENT_FAILED", "Payment failed", "Reserved for a later notification.", 0),
+        ("PASSWORD_RESET", "Password reset", "Reserved for a later notification.", 0),
+        ("NEW_USER_CREATED", "New user created", "Reserved for a later notification.", 0),
+    )
+    for code, label, description, live in events:
+        cur.execute(
+            """
+            INSERT IGNORE INTO notification_events (code, label, description, is_live)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (code, label, description, live),
+        )
+    shop_body = (
+        "<p>Welcome to VERA ERP, {{admin_name}}.</p>"
+        "<p>Your shop {{shop_name}} has been registered.</p>"
+        "<p>Shop code: {{shop_code}}<br>Username: {{username}}<br>"
+        "Subscription: {{plan_name}}<br>Start: {{plan_start_date}}<br>End: {{plan_end_date}}</p>"
+        "<p><a href=\"{{activation_url}}\">Activate your account and set a password</a></p>"
+        "<p>After activation, sign in at {{login_url}}.</p>"
+    )
+    admin_body = (
+        "<p>Hello {{super_admin_name}},</p>"
+        "<p>{{shop_name}} ({{shop_code}}) was registered.</p>"
+        "<p>Shop admin: {{admin_name}} ({{admin_email}})<br>"
+        "Plan: {{plan_name}}<br>Start: {{plan_start_date}}<br>End: {{plan_end_date}}</p>"
+    )
+    seeds = (
+        ("SHOP_REGISTERED", "Shop admin welcome", "shop_admin", "Your VERA ERP shop {{shop_name}} is ready", shop_body),
+        ("SHOP_REGISTERED", "Super Admin shop notice", "super_admin", "New shop registered: {{shop_name}}", admin_body),
+    )
+    for event_code, name, kind, subject, body in seeds:
+        cur.execute(
+            """
+            SELECT id FROM notification_templates
+            WHERE event_code=%s AND recipient_kind=%s AND name=%s
+            LIMIT 1
+            """,
+            (event_code, kind, name),
+        )
+        if not cur.fetchone():
+            cur.execute(
+                """
+                INSERT INTO notification_templates
+                    (event_code, name, recipient_kind, subject, body_html, is_enabled)
+                VALUES (%s, %s, %s, %s, %s, 1)
+                """,
+                (event_code, name, kind, subject, body),
+            )
 
 
 def ensure_roles_users():

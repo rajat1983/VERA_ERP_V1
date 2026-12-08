@@ -1,0 +1,78 @@
+{% extends "platform/layout.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Edit template — VERA Platform{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Edit template</h1>
+    <p>{{ template.event_code }} · {{ template.recipient_kind }}</p>
+  </div>
+  <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('notifications.index') }}">Back</a>
+</div>
+<form method="post" class="page-card mb-3">
+  {{ csrf_input() }}
+  <div class="card-body">
+    <div class="mb-2">
+      <label class="form-label" for="name">Name</label>
+      <input class="form-control form-control-sm" id="name" name="name" maxlength="80" required value="{{ template.name }}">
+    </div>
+    <div class="mb-2">
+      <label class="form-label" for="subject">Subject</label>
+      <input class="form-control form-control-sm" id="subject" name="subject" maxlength="200" required value="{{ template.subject }}">
+    </div>
+    <div class="mb-2">
+      <label class="form-label" for="body_html">HTML body</label>
+      <textarea class="form-control" id="body_html" name="body_html" rows="12" required>{{ template.body_html }}</textarea>
+    </div>
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" id="is_enabled" name="is_enabled" value="1" {% if template.is_enabled %}checked{% endif %}>
+      <label class="form-check-label" for="is_enabled">Enabled</label>
+    </div>
+    <div class="mb-3">
+      <div class="form-label">Tokens for this recipient</div>
+      <div class="d-flex flex-wrap gap-1">
+        {% for token in tokens %}
+        <button type="button" class="btn btn-sm btn-outline-secondary token-copy" data-token="{{ '{{' + token + '}}' }}">{{ '{{' + token + '}}' }}</button>
+        {% endfor %}
+      </div>
+      <p class="form-text mb-0">Shop admin credentials are not available on the Super Admin template.</p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      <button class="btn btn-primary btn-sm" name="action" value="save">Save</button>
+      <button class="btn btn-outline-primary btn-sm" name="action" value="preview">Preview</button>
+    </div>
+    <div class="row g-2 mt-2">
+      <div class="col-md-8">
+        <label class="form-label" for="test_email">Test recipient</label>
+        <input class="form-control form-control-sm" id="test_email" name="test_email" type="email" maxlength="120" placeholder="you@example.com">
+      </div>
+      <div class="col-md-4 d-flex align-items-end">
+        <button class="btn btn-outline-secondary btn-sm" name="action" value="test">Send test</button>
+      </div>
+    </div>
+  </div>
+</form>
+{% if preview_html %}
+<div class="page-card">
+  <div class="page-card-title">Preview · {{ preview_subject }}</div>
+  <div class="card-body">
+    <iframe title="Email preview" class="w-100 border rounded" style="min-height:240px" sandbox srcdoc="{{ preview_html|e }}"></iframe>
+  </div>
+</div>
+{% endif %}
+<script>
+document.querySelectorAll(".token-copy").forEach(function (button) {
+  button.addEventListener("click", function () {
+    const token = button.getAttribute("data-token") || "";
+    const field = document.getElementById("body_html");
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(token);
+    }
+    if (field) {
+      field.focus();
+      field.value += token;
+    }
+  });
+});
+</script>
+{% endblock %}

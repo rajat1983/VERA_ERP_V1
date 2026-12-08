@@ -609,6 +609,83 @@ def reject_registration(user_id):
         conn.close()
 
 
+def issue_setup_token(user_id):
+    """Create a single-use password setup token. Returns the raw token once."""
+    import secrets
+    from datetime import timedelta
+
+    token = secrets.token_urlsafe(32)
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            UPDATE users
+            SET activation_token=%s, activation_expires=%s
+            WHERE id=%s
+            """,
+            (token, datetime.now() + timedelta(hours=48), user_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Shop admin not found.")
+        conn.commit()
+        return token
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def complete_password_setup(token, password):
+    from models.tenant_model import validate_shop_password
+
+    token = (token or "").strip()
+    password = validate_shop_password(password)
+    if not token:
+        raise ValueError("Invalid activation link.")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT id, activation_expires
+            FROM users
+            WHERE activation_token=%s
+            LIMIT 1
+            """,
+            (token,),
+        )
+        user = cur.fetchone()
+        if not user:
+            raise ValueError("This activation link is invalid or has already been used.")
+        expires = user.get("activation_expires")
+        if expires and expires < datetime.now():
+            raise ValueError("This activation link has expired. Ask Super Admin to send it again.")
+        cur.execute(
+            """
+            UPDATE users
+            SET password_hash=%s, status='active', is_active=1,
+                activation_token=NULL, activation_expires=NULL
+            WHERE id=%s AND activation_token=%s
+            """,
+            (generate_password_hash(password), user["id"], token),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("This activation link is invalid or has already been used.")
+        conn.commit()
+    except ValueError:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
 def activate_by_token(token):
     token = (token or "").strip()
     if not token:

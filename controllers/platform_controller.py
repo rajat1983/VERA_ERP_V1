@@ -144,6 +144,8 @@ def shop_subscription(id):
     try:
         if action == "activate":
             subscription_model.activate(id, request.form.get("plan_id"), note="Marked paid by Super Admin")
+            from services.notifications.engine import notify_shop_registered
+            notify_shop_registered(id, session.get("platform_user_id"))
             flash("Subscription activated.", "success")
         elif action == "extend":
             subscription_model.extend(id, note="Extended by Super Admin")
@@ -225,6 +227,37 @@ def shop_status(id):
     write_audit("UPDATE", "platform", "tenant", id, request.form.get("status"))
     flash("Shop status updated.", "success")
     return redirect(url_for("platform.shop_view", id=id))
+
+
+@platform_bp.route("/profile", methods=["GET", "POST"])
+def profile():
+    account = platform_user_model.get_by_id(session.get("platform_user_id"))
+    if not account:
+        abort(404)
+    if request.method == "POST":
+        try:
+            account = platform_user_model.update_profile(
+                account["id"],
+                request.form.get("full_name"),
+                request.form.get("username"),
+                request.form.get("email"),
+                request.form.get("mobile"),
+                record_audit=True,
+            )
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            account = {
+                "full_name": request.form.get("full_name"),
+                "username": request.form.get("username"),
+                "email": request.form.get("email"),
+                "mobile": request.form.get("mobile"),
+            }
+            return render_template("platform/profile.html", account=account)
+        session["platform_email"] = account["email"]
+        session["full_name"] = account["full_name"]
+        flash("Profile saved.", "success")
+        return redirect(url_for("platform.profile"))
+    return render_template("platform/profile.html", account=account)
 
 
 @platform_bp.route("/settings", methods=["GET", "POST"])

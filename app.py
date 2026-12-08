@@ -27,6 +27,7 @@ from controllers.pos_controller import pos_bp
 from controllers.service_controller import service_bp
 from genai.routes.ai_routes import ai_bp
 from controllers.platform_controller import platform_bp
+from controllers.notification_controller import notification_bp
 from controllers.billing_controller import billing_bp
 from controllers.legal_controller import legal_bp
 from db import get_db_connection
@@ -111,6 +112,7 @@ app.register_blueprint(user_bp)
 app.register_blueprint(pos_bp)
 app.register_blueprint(service_bp)
 app.register_blueprint(platform_bp)
+app.register_blueprint(notification_bp)
 app.register_blueprint(billing_bp)
 app.register_blueprint(legal_bp)
 
@@ -227,6 +229,7 @@ def _guard():
         "auth.register",
         "auth.signup",
         "auth.activate",
+        "auth.setup_password",
         "auth.logout",
         "platform.login",
         "platform.logout",
