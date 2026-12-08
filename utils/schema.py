@@ -462,6 +462,7 @@ def ensure_schema():
         _ensure_services(cur)
         _ensure_tenants(cur)
         _ensure_company(cur)
+        _ensure_report_indexes(cur)
         _ensure_notifications(cur)
         backfill_exclusive_purchase_line_totals(cur)
 
@@ -812,6 +813,22 @@ def _ensure_index(cur, table, index_name, columns):
         return
     cols = ", ".join(f"`{c}`" for c in columns)
     cur.execute(f"ALTER TABLE `{table}` ADD INDEX `{index_name}` ({cols})")
+
+
+def _ensure_report_indexes(cur):
+    """Composite indexes for tenant-scoped report date filters."""
+    specs = (
+        ("sales", "idx_sales_tenant_date", ("tenant_id", "sale_date")),
+        ("pos_sales", "idx_pos_sales_tenant_date", ("tenant_id", "sale_date")),
+        ("purchases", "idx_purchases_tenant_date", ("tenant_id", "purchase_date")),
+        ("payments", "idx_payments_tenant_date", ("tenant_id", "payment_date")),
+    )
+    for table, index_name, columns in specs:
+        if not _has_table(cur, table):
+            continue
+        if not all(_has_column(cur, table, column) for column in columns):
+            continue
+        _ensure_index(cur, table, index_name, columns)
 
 
 def _ensure_company(cur):

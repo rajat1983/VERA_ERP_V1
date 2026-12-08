@@ -6,10 +6,13 @@
 <div class="page-header">
   <div>
     <h1>Reports</h1>
-    <p>Date range applies to sales, purchases, and payments. Stock reports use current quantities.</p>
+    <p>Date range applies to sales, purchases, and payments. Use one year or less. Stock reports use current quantities.</p>
   </div>
 </div>
 
+{% if date_error %}
+<div class="alert alert-danger py-2" role="alert">{{ date_error }}</div>
+{% endif %}
 <form method="get" class="page-toolbar">
   <div class="row g-2 align-items-end">
     <div class="col-md-3">
