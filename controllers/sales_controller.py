@@ -380,7 +380,6 @@ def pos_sale_pdf(pos_id):
 def cancel_pos_sale(pos_id):
     try:
         pos_model.cancel_pos_sale(pos_id)
-        write_audit("CANCEL", "pos", "sale", pos_id, critical=True)
         flash("POS bill cancelled successfully.", "warning")
     except ValueError as ex:
         flash(str(ex), "warning")

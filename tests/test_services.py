@@ -530,6 +530,7 @@ def test_inactive_service_excluded_from_pos_catalog(shops):
                 0,
                 "cash",
                 [],
+                request_id="svc-inactive-pos",
             )
     finally:
         ctx.pop()
@@ -548,6 +549,7 @@ def test_pos_history_intact_after_service_change_and_delete(shops):
             0,
             "cash",
             [],
+            request_id="svc-hist-print",
         )
         sale_id = result["id"]
         service_model.update_service(sid, "Hist Print Renamed", "Hist", "page", "11.00", 1)
@@ -696,6 +698,7 @@ def test_edit_does_not_change_historical_pos_snapshot(shops):
             0,
             "cash",
             [],
+            request_id="svc-snap-print",
         )
         service_model.update_service(sid, "Snap Renamed", "Other", "set", "15.00", 0)
         sale, items = pos_model.get_pos_sale_by_id(result["id"])

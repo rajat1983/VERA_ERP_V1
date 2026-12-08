@@ -253,6 +253,8 @@
         });
     }
 
+    let catalogSeq = 0;
+
     function loadCatalog() {
         if (kind === "quick") {
             els.grid.hidden = true;
@@ -262,6 +264,7 @@
         els.quick.hidden = true;
         els.grid.hidden = false;
         els.grid.innerHTML = '<div class="pos-empty">Loading…</div>';
+        const seq = ++catalogSeq;
         const params = new URLSearchParams({
             kind: kind,
             category: kind === "product" ? category : "",
@@ -275,6 +278,9 @@
                 return res.json();
             })
             .then(function (rows) {
+                if (seq !== catalogSeq) {
+                    return;
+                }
                 if (!Array.isArray(rows) || !rows.length) {
                     els.grid.innerHTML = '<div class="pos-empty">No items found.</div>';
                     return;
@@ -283,6 +289,9 @@
                 bindCards(rows);
             })
             .catch(function () {
+                if (seq !== catalogSeq) {
+                    return;
+                }
                 els.grid.innerHTML = '<div class="pos-empty">Could not load catalog.</div>';
             });
     }
@@ -519,6 +528,15 @@
     })();
 
     let checkoutBusy = false;
+    let checkoutRequestId = null;
+
+    function newCheckoutId() {
+        if (window.crypto && typeof window.crypto.randomUUID === "function") {
+            return window.crypto.randomUUID();
+        }
+        return "pos-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+    }
+
     els.complete.addEventListener("click", function () {
         if (checkoutBusy) {
             return;
@@ -547,7 +565,11 @@
                 { mode: "upi", amount: Number(els.splitUpi.value || 0) }
             ];
         }
+        if (!checkoutRequestId) {
+            checkoutRequestId = newCheckoutId();
+        }
         const payload = {
+            checkout_request_id: checkoutRequestId,
             items: cart.map(function (line) {
                 return {
                     product_id: line.product_id,
@@ -580,7 +602,9 @@
                 const pdfName = result.body.pdf_filename || (String(billNo || "invoice").replace(/[^A-Za-z0-9._-]+/g, "-") + ".pdf");
                 cart = [];
                 els.discount.value = "0";
+                checkoutRequestId = null;
                 checkoutBusy = false;
+                els.complete.disabled = false;
                 renderCart();
                 loadCatalog();
                 Swal.fire({
@@ -599,7 +623,11 @@
             .catch(function () {
                 checkoutBusy = false;
                 els.complete.disabled = false;
-                Swal.fire({ icon: "error", title: "Could not complete sale" });
+                Swal.fire({
+                    icon: "error",
+                    title: "Could not complete sale",
+                    text: "The connection failed. Retry this checkout so a second bill is not created."
+                });
             });
     });
 

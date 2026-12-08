@@ -1,5 +1,7 @@
+import secrets
 import threading
 import time
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -43,6 +45,7 @@ def _cleanup():
                 "product_types",
                 "services",
                 "customers",
+                "audit_log",
                 "service_categories",
                 "company",
             ):
@@ -150,6 +153,7 @@ def _sale(tenant, items, **kwargs):
         kwargs.get("discount_amount", 0),
         kwargs.get("payment_mode", "cash"),
         kwargs.get("payments") or [],
+        kwargs.get("request_id") or secrets.token_hex(16),
     )
 
 
@@ -491,6 +495,8 @@ def test_concurrent_bill_numbers_and_permissions(shops, monkeypatch):
     assert "X-CSRF-Token" in js
     assert "csrf_token" in js
     assert "checkoutBusy" in js
+    assert "checkoutRequestId" in js
+    assert "catalogSeq" in js
     assert "pdf_url" in js
     assert "suggestedName" in js
     assert "Print" in js
@@ -539,3 +545,273 @@ def test_concurrent_bill_numbers_and_permissions(shops, monkeypatch):
     assert missing.status_code == 400
     ok = client.post("/pos/complete", headers={"X-CSRF-Token": "tok"}, json={"items": []})
     assert ok.status_code == 200
+
+
+def _stock(product_id):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT stock_qty FROM products WHERE id=%s AND tenant_id=%s", (product_id, tid()))
+        return Decimal(str(cur.fetchone()["stock_qty"]))
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _sale_count(request_id):
+    conn = _conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM pos_sales WHERE tenant_id=%s AND checkout_request_id=%s",
+            (tid(), request_id),
+        )
+        return cur.fetchone()["c"]
+    finally:
+        cur.close()
+        conn.close()
+
+
+def test_same_checkout_request_returns_the_existing_bill(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("IDEM%s" % stamp, stock_qty=5, selling_price=20, tax_rate=5))
+        _start(tenant_a)
+        request_id = "checkout-same-%s" % stamp
+        items = [{"item_type": "product", "product_id": pid, "qty": 2, "price": 1}]
+        first = _sale(tenant_a, items, request_id=request_id)
+        second = _sale(tenant_a, items, request_id=request_id)
+        assert second["id"] == first["id"]
+        assert second["bill_no"] == first["bill_no"]
+        assert _sale_count(request_id) == 1
+        assert _stock(pid) == Decimal("3")
+    finally:
+        ctx.pop()
+
+
+def test_new_checkout_request_creates_a_separate_bill(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("NEW%s" % stamp, stock_qty=6, selling_price=10, tax_rate=0))
+        _start(tenant_a)
+        items = [{"item_type": "product", "product_id": pid, "qty": 1}]
+        first = _sale(tenant_a, items, request_id="checkout-a-%s" % stamp)
+        second = _sale(tenant_a, items, request_id="checkout-b-%s" % stamp)
+        assert first["id"] != second["id"]
+        assert _stock(pid) == Decimal("4")
+    finally:
+        ctx.pop()
+
+
+def test_concurrent_checkout_with_the_same_request_creates_one_bill(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("RACE%s" % stamp, stock_qty=4, selling_price=10, tax_rate=0))
+        _start(tenant_a)
+    finally:
+        ctx.pop()
+    request_id = "checkout-race-%s" % stamp
+    items = [{"item_type": "product", "product_id": pid, "qty": 1}]
+    results = []
+    errors = []
+    barrier = threading.Barrier(2)
+
+    def worker():
+        worker_ctx = _ctx(tenant_a["id"])
+        try:
+            barrier.wait(5)
+            results.append(_sale(tenant_a, items, request_id=request_id))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            worker_ctx.pop()
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(15)
+    assert errors == []
+    assert len(results) == 2
+    assert results[0]["id"] == results[1]["id"]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        assert _sale_count(request_id) == 1
+        assert _stock(pid) == Decimal("3")
+    finally:
+        ctx.pop()
+
+
+def test_checkout_retry_after_commit_does_not_sell_again(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("RETRY%s" % stamp, stock_qty=3, selling_price=10, tax_rate=0))
+        _start(tenant_a)
+        request_id = "checkout-retry-%s" % stamp
+        items = [{"item_type": "product", "product_id": pid, "qty": 1}]
+        first = _sale(tenant_a, items, request_id=request_id)
+        assert _stock(pid) == Decimal("2")
+        replay = _sale(tenant_a, [{"item_type": "product", "product_id": pid, "qty": 3}], request_id=request_id)
+        assert replay["id"] == first["id"]
+        assert _stock(pid) == Decimal("2")
+    finally:
+        ctx.pop()
+
+
+def test_audit_failure_rolls_back_the_checkout(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("AUD%s" % stamp, stock_qty=5, selling_price=10, tax_rate=0))
+        _start(tenant_a)
+        request_id = "checkout-audit-%s" % stamp
+
+        def fail_audit(*_args, **_kwargs):
+            raise RuntimeError("audit table unavailable")
+
+        monkeypatch.setattr(pos_model, "write_audit_on_cursor", fail_audit)
+        with pytest.raises(RuntimeError, match="audit table unavailable"):
+            _sale(tenant_a, [{"item_type": "product", "product_id": pid, "qty": 1}], request_id=request_id)
+        assert _sale_count(request_id) == 0
+        assert _stock(pid) == Decimal("5")
+        monkeypatch.undo()
+        saved = _sale(tenant_a, [{"item_type": "product", "product_id": pid, "qty": 1}], request_id=request_id)
+        assert saved["bill_no"].startswith("POS")
+        assert _stock(pid) == Decimal("4")
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT action FROM audit_log
+            WHERE tenant_id=%s AND module='pos' AND entity='sale' AND entity_id=%s
+            """,
+            (tenant_a["id"], saved["id"]),
+        )
+        actions = [row["action"] for row in cur.fetchall()]
+        cur.close()
+        conn.close()
+        assert "CREATE" in actions
+    finally:
+        ctx.pop()
+
+
+def test_raw_products_are_excluded_from_catalog_and_checkout(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        product_model.resolve_product_type("raw")
+        finished = product_model.add_product(_payload("FIN%s" % stamp, category="Saleable"))
+        raw_material = product_model.add_product(_payload("RWM%s" % stamp, product_type="raw_material", category="HiddenRaw"))
+        raw = product_model.add_product(_payload("RAW%s" % stamp, product_type="raw", category="HiddenRaw"))
+        catalog_ids = {row["id"] for row in pos_model.catalog()}
+        assert finished in catalog_ids
+        assert raw_material not in catalog_ids
+        assert raw not in catalog_ids
+        assert "HiddenRaw" not in pos_model.categories()
+        assert "Saleable" in pos_model.categories()
+        _start(tenant_a)
+        with pytest.raises(ValueError, match="cannot be sold"):
+            _sale(tenant_a, [{"item_type": "product", "product_id": raw, "qty": 1}])
+        assert _stock(raw) == Decimal("10")
+    finally:
+        ctx.pop()
+
+
+def test_catalog_closes_connection_when_the_query_fails(shops, monkeypatch):
+    tenant_a, _tenant_b = shops
+    closed = []
+
+    class BrokenCursor:
+        def execute(self, *_args, **_kwargs):
+            raise RuntimeError("secret_column exploded")
+
+        def close(self):
+            closed.append("cursor")
+
+    class BrokenConnection:
+        def cursor(self):
+            return BrokenCursor()
+
+        def close(self):
+            closed.append("connection")
+
+    monkeypatch.setattr(pos_model, "get_db_connection", lambda: BrokenConnection())
+    ctx = _ctx(tenant_a["id"])
+    try:
+        with pytest.raises(RuntimeError, match="secret_column"):
+            pos_model.catalog()
+        assert closed == ["cursor", "connection"]
+        from controllers import pos_controller
+
+        route = _app.test_request_context("/pos/catalog?q=soap")
+        route.push()
+        try:
+            response, status = pos_controller.catalog()
+        finally:
+            route.pop()
+        body = response.get_json()
+        assert status == 500
+        assert body["error"] == "Could not load the catalog."
+        assert "secret_column" not in str(body)
+    finally:
+        ctx.pop()
+
+
+def test_cancel_restores_stock_once_and_keeps_the_payment(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("CAN%s" % stamp, stock_qty=8, selling_price=20, tax_rate=5))
+        _start(tenant_a)
+        result = _sale(
+            tenant_a,
+            [{"item_type": "product", "product_id": pid, "qty": 2}],
+            payments=[{"mode": "cash", "amount": 21}, {"mode": "upi", "amount": 21}],
+            payment_mode="split",
+        )
+        assert _stock(pid) == Decimal("6")
+        pos_model.cancel_pos_sale(result["id"])
+        assert _stock(pid) == Decimal("8")
+        with pytest.raises(ValueError, match="already cancelled"):
+            pos_model.cancel_pos_sale(result["id"])
+        assert _stock(pid) == Decimal("8")
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT sale_status, payment_status, paid_amount FROM pos_sales WHERE id=%s AND tenant_id=%s",
+            (result["id"], tenant_a["id"]),
+        )
+        sale = cur.fetchone()
+        cur.execute(
+            "SELECT payment_mode, amount FROM pos_payments WHERE pos_sale_id=%s AND tenant_id=%s ORDER BY id",
+            (result["id"], tenant_a["id"]),
+        )
+        payments = cur.fetchall()
+        cur.execute(
+            """
+            SELECT action FROM audit_log
+            WHERE tenant_id=%s AND module='pos' AND entity='sale' AND entity_id=%s AND action='CANCEL'
+            """,
+            (tenant_a["id"], result["id"]),
+        )
+        audits = cur.fetchall()
+        cur.close()
+        conn.close()
+        assert sale["sale_status"] == "Cancelled"
+        assert sale["payment_status"] == "Paid"
+        assert float(sale["paid_amount"]) == 42
+        assert [(row["payment_mode"], float(row["amount"])) for row in payments] == [("cash", 21.0), ("upi", 21.0)]
+        assert len(audits) == 1
+    finally:
+        ctx.pop()

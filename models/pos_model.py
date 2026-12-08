@@ -1,8 +1,12 @@
+import re
 from datetime import date, datetime
 from decimal import Decimal
 
+from pymysql.err import IntegrityError
+
 from db import get_db_connection
 from models import service_model
+from utils.audit import write_audit_on_cursor
 from utils.ownership import require_customer
 from utils.product_validate import MONEY, MONEY_MAX, parse_money, parse_qty
 from utils.tenant import tid
@@ -11,6 +15,7 @@ from utils.totals import calculate_document_totals
 PAYMENT_TOLERANCE = Decimal("0.05")
 QUICK_NAME_MAX = 200
 INELIGIBLE_PRODUCT_TYPES = frozenset(("raw_material", "service", "raw"))
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
 def _num(value):
@@ -56,6 +61,49 @@ def _parse_line_id(value, label):
     return line_id
 
 
+def _saleable_type_sql(alias=""):
+    prefix = ("%s." % alias) if alias else ""
+    listed = ", ".join("'%s'" % name for name in sorted(INELIGIBLE_PRODUCT_TYPES))
+    return "LOWER(IFNULL(%sproduct_type, 'finished_goods')) NOT IN (%s)" % (prefix, listed)
+
+
+def _parse_request_id(value):
+    text = (value or "").strip()
+    if not REQUEST_ID_RE.fullmatch(text):
+        raise ValueError("Checkout request is not valid.")
+    return text
+
+
+def _find_checkout(cur, request_id, lock=False):
+    sql = """
+        SELECT id, bill_no, subtotal, discount_amount, gst_amount, total_amount
+        FROM pos_sales
+        WHERE tenant_id=%s AND checkout_request_id=%s
+        LIMIT 1
+    """
+    if lock:
+        sql += " FOR UPDATE"
+    cur.execute(sql, (tid(), request_id))
+    return cur.fetchone()
+
+
+def _sale_payload(row):
+    return {
+        "id": row["id"],
+        "bill_no": row["bill_no"],
+        "grand_total": float(row["total_amount"]),
+        "gst_amount": float(row["gst_amount"]),
+        "discount_amount": float(row["discount_amount"]),
+        "subtotal": float(row["subtotal"]),
+    }
+
+
+def _duplicate_checkout(exc):
+    code = exc.args[0] if exc.args else None
+    text = str(exc).lower()
+    return code == 1062 and ("checkout_request" in text or "uq_pos_sales_tenant_request" in text)
+
+
 def catalog(kind="product", category="", search=""):
     kind = (kind or "product").lower()
     if kind == "service":
@@ -79,32 +127,32 @@ def catalog(kind="product", category="", search=""):
         return items
     conn = get_db_connection()
     cur = conn.cursor()
-    where = ["p.tenant_id=%s", "LOWER(IFNULL(p.status, 'active')) = 'active'"]
-    params = [tid()]
-    where.append("LOWER(IFNULL(p.product_type, 'finished_goods')) <> 'raw_material'")
-    where.append("LOWER(IFNULL(p.product_type, 'finished_goods')) <> 'service'")
-    if category:
-        where.append("p.category = %s")
-        params.append(category)
-    search = (search or "").strip()
-    if search:
-        where.append("(p.name LIKE %s OR IFNULL(p.sku, '') LIKE %s)")
-        like = f"%{search}%"
-        params.extend([like, like])
-    cur.execute(
-        f"""
-        SELECT p.id, p.name, p.sku, p.image, p.selling_price, p.stock_qty, p.tax_rate,
-               p.unit, p.category, p.product_type
-        FROM products p
-        WHERE {" AND ".join(where)}
-        ORDER BY p.name
-        LIMIT 200
-        """,
-        params,
-    )
-    rows = cur.fetchall()
-    cur.close()
-    conn.close()
+    try:
+        where = ["p.tenant_id=%s", "LOWER(IFNULL(p.status, 'active')) = 'active'", _saleable_type_sql("p")]
+        params = [tid()]
+        if category:
+            where.append("p.category = %s")
+            params.append(category)
+        search = (search or "").strip()
+        if search:
+            where.append("(p.name LIKE %s OR IFNULL(p.sku, '') LIKE %s)")
+            like = f"%{search}%"
+            params.extend([like, like])
+        cur.execute(
+            f"""
+            SELECT p.id, p.name, p.sku, p.image, p.selling_price, p.stock_qty, p.tax_rate,
+                   p.unit, p.category, p.product_type
+            FROM products p
+            WHERE {" AND ".join(where)}
+            ORDER BY p.name
+            LIMIT 200
+            """,
+            params,
+        )
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
     items = []
     for row in rows:
         items.append(
@@ -127,21 +175,25 @@ def catalog(kind="product", category="", search=""):
 def categories():
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute(
-        """
-        SELECT DISTINCT category
-        FROM products
-        WHERE tenant_id=%s
-          AND category IS NOT NULL AND TRIM(category) <> ''
-          AND LOWER(IFNULL(status, 'active')) = 'active'
-        ORDER BY category
-        """,
-        (tid(),),
-    )
-    rows = [r["category"] for r in cur.fetchall()]
-    cur.close()
-    conn.close()
-    return rows
+    try:
+        cur.execute(
+            """
+            SELECT DISTINCT category
+            FROM products
+            WHERE tenant_id=%s
+              AND category IS NOT NULL AND TRIM(category) <> ''
+              AND LOWER(IFNULL(status, 'active')) = 'active'
+              AND """
+            + _saleable_type_sql()
+            + """
+            ORDER BY category
+            """,
+            (tid(),),
+        )
+        return [r["category"] for r in cur.fetchall()]
+    finally:
+        cur.close()
+        conn.close()
 
 
 def current_session(user_id):
@@ -149,19 +201,21 @@ def current_session(user_id):
         return None
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute(
-        """
-        SELECT id, user_id, business_date, started_at, status
-        FROM pos_sessions
-        WHERE user_id=%s AND tenant_id=%s AND status='open'
-        ORDER BY id DESC
-        LIMIT 1
-        """,
-        (user_id, tid()),
-    )
-    row = cur.fetchone()
-    cur.close()
-    conn.close()
+    try:
+        cur.execute(
+            """
+            SELECT id, user_id, business_date, started_at, status
+            FROM pos_sessions
+            WHERE user_id=%s AND tenant_id=%s AND status='open'
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (user_id, tid()),
+        )
+        row = cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
     if not row:
         return None
     biz = row["business_date"]
@@ -399,9 +453,10 @@ def _clean_payments(payment_mode, payments, grand):
     return payment_mode, cleaned, float(paid)
 
 
-def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, payments):
+def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, payments, request_id=None):
     if not user_id:
         raise ValueError("Sign in required.")
+    request_id = _parse_request_id(request_id)
     session_row = current_session(user_id)
     if not session_row:
         raise ValueError("Start the business day first.")
@@ -423,6 +478,9 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
         )
         if not cur.fetchone():
             raise ValueError("Start the business day first.")
+        existing = _find_checkout(cur, request_id, lock=True)
+        if existing:
+            return _sale_payload(existing)
         if customer_id:
             require_customer(cur, customer_id)
         prepared = _prepare_cart_lines(cur, items)
@@ -436,8 +494,9 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
             """
             INSERT INTO pos_sales
             (tenant_id, bill_no, session_id, customer_id, sale_date, subtotal, discount_amount,
-             gst_amount, total_amount, payment_mode, paid_amount, payment_status, created_by)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Paid', %s)
+             gst_amount, total_amount, payment_mode, paid_amount, payment_status, created_by,
+             checkout_request_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Paid', %s, %s)
             """,
             (
                 tid(),
@@ -452,6 +511,7 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
                 payment_mode,
                 paid,
                 user_id,
+                request_id,
             ),
         )
         sale_id = cur.lastrowid
@@ -507,6 +567,7 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
                 (tid(), sale_id, pay["mode"], pay["amount"]),
             )
 
+        write_audit_on_cursor(cur, "CREATE", "pos", "sale", sale_id, bill_no)
         conn.commit()
         return {
             "id": sale_id,
@@ -516,6 +577,14 @@ def complete_sale(user_id, customer_id, items, discount_amount, payment_mode, pa
             "discount_amount": totals["discount_amount"],
             "subtotal": totals["subtotal"],
         }
+    except IntegrityError as exc:
+        conn.rollback()
+        if not _duplicate_checkout(exc):
+            raise
+        existing = _find_checkout(cur, request_id)
+        if existing:
+            return _sale_payload(existing)
+        raise ValueError("Could not complete the sale. Please retry.")
     except Exception:
         conn.rollback()
         raise
@@ -677,6 +746,9 @@ def cancel_pos_sale(pos_id):
         )
         if cur.rowcount == 0:
             raise ValueError("Unable to cancel POS bill.")
+        # Payment rows stay on the bill. Cancellation restores stock and marks the
+        # bill cancelled. It does not create a refund.
+        write_audit_on_cursor(cur, "CANCEL", "pos", "sale", pos_id, "cancelled")
         conn.commit()
     except Exception:
         conn.rollback()

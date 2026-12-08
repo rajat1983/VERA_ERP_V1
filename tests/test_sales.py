@@ -798,6 +798,7 @@ def test_sales_list_includes_pos_bills_and_isolates_tenants(shops):
             0,
             "cash",
             [],
+            request_id="sales-pos-%s" % stamp,
         )
         rows = sales_model.get_all_sales("", 20, 0)
         sources = {row["source"]: row for row in rows}

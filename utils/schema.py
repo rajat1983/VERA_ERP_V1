@@ -461,6 +461,7 @@ def ensure_schema():
         _ensure_pos(cur)
         _ensure_services(cur)
         _ensure_tenants(cur)
+        _ensure_pos_checkout_requests(cur)
         _ensure_company(cur)
         _ensure_report_indexes(cur)
         _ensure_notifications(cur)
@@ -589,6 +590,30 @@ def _ensure_pos(cur):
             )
             """
         )
+
+
+def _ensure_pos_checkout_requests(cur):
+    """One checkout request can create only one POS bill per shop."""
+    if not _has_table(cur, "pos_sales"):
+        return
+    _add_column(
+        cur,
+        "pos_sales",
+        "checkout_request_id",
+        "checkout_request_id VARCHAR(64) DEFAULT NULL",
+    )
+    if not _has_column(cur, "pos_sales", "tenant_id"):
+        return
+    if _index_exists(cur, "pos_sales", "uq_pos_sales_tenant_request"):
+        return
+    groups = _duplicate_group_rows(cur, "pos_sales", ("tenant_id", "checkout_request_id"))
+    if groups:
+        _log.warning(
+            "Skipped uq_pos_sales_tenant_request because %s checkout request ids are already repeated",
+            len(groups),
+        )
+        return
+    _ensure_unique(cur, "pos_sales", "uq_pos_sales_tenant_request", ("tenant_id", "checkout_request_id"))
 
 
 def _ensure_services(cur):
