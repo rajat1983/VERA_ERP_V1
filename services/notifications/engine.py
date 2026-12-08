@@ -221,8 +221,14 @@ def retry_log(log_id):
         raise ValueError("This notification was already sent.")
     if row["event_code"] != "SHOP_REGISTERED" or not row.get("tenant_id"):
         raise ValueError("This notification cannot be retried.")
+    template_id = row["template_id"]
+    tenant_id = row["tenant_id"]
     notification_model.delete_log(log_id)
-    notify_shop_registered(row["tenant_id"])
+    notify_shop_registered(tenant_id)
+    fresh = notification_model.find_log("SHOP_REGISTERED", template_id, tenant_id)
+    if not fresh:
+        raise ValueError("The message was not sent again.")
+    return fresh
 
 
 def _date_text(value):

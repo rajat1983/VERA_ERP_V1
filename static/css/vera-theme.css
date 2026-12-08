@@ -608,10 +608,15 @@ html {
   margin-bottom: 6px;
 }
 
-.service-form .field-error {
+.service-form .field-error,
+.settings-form .field-error {
   color: #b91c1c;
   font-size: 0.82rem;
   margin-top: 4px;
+}
+
+.settings-form .is-invalid {
+  border-color: #dc2626;
 }
 
 .service-form .is-invalid {

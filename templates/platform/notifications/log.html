@@ -1,0 +1,49 @@
+{% extends "platform/layout.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Email — VERA Platform{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>{{ row.subject }}</h1>
+    <p>To {{ row.recipient }}</p>
+  </div>
+  <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('notifications.history') }}">Email log</a>
+</div>
+
+<div class="page-card">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
+      <div>
+        {% if row.status == 'sent' %}
+        <span class="badge text-bg-success">Sent</span>
+        {% elif row.status == 'failed' %}
+        <span class="badge text-bg-danger">Failed</span>
+        {% else %}
+        <span class="badge text-bg-warning">{{ row.status }}</span>
+        {% endif %}
+        <span class="text-muted small ms-2">Attempt {{ row.attempts }}</span>
+      </div>
+      {% if row.status == 'failed' %}
+      <form method="post" action="{{ url_for('notifications.retry', log_id=row.id) }}">
+        {{ csrf_input() }}
+        <button class="btn btn-primary btn-sm" type="submit">Resend to {{ row.recipient }}</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if row.error_message %}
+    <div class="alert alert-danger py-2">{{ row.error_message }}</div>
+    {% endif %}
+    <dl class="row mb-0">
+      <dt class="col-sm-3">Shop</dt>
+      <dd class="col-sm-9">{{ row.shop_name or '—' }}{% if row.shop_code %} · {{ row.shop_code }}{% endif %}</dd>
+      <dt class="col-sm-3">Template</dt>
+      <dd class="col-sm-9">{{ row.template_name }} · {{ row.event_code }}</dd>
+      <dt class="col-sm-3">Created</dt>
+      <dd class="col-sm-9">{{ row.created_at }}</dd>
+      <dt class="col-sm-3">Sent</dt>
+      <dd class="col-sm-9">{{ row.sent_at or '—' }}</dd>
+    </dl>
+    <p class="text-muted small mt-3 mb-0">The message body is not stored in this log, so password-setup links stay out of the platform history.</p>
+  </div>
+</div>
+{% endblock %}

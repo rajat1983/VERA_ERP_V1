@@ -461,6 +461,7 @@ def ensure_schema():
         _ensure_pos(cur)
         _ensure_services(cur)
         _ensure_tenants(cur)
+        _ensure_company(cur)
         _ensure_notifications(cur)
         backfill_exclusive_purchase_line_totals(cur)
 
@@ -811,6 +812,37 @@ def _ensure_index(cur, table, index_name, columns):
         return
     cols = ", ".join(f"`{c}`" for c in columns)
     cur.execute(f"ALTER TABLE `{table}` ADD INDEX `{index_name}` ({cols})")
+
+
+def _ensure_company(cur):
+    """Keep one company row per shop. Existing rows are not deleted or merged."""
+    if not _has_table(cur, "company"):
+        return
+    for column, ddl in (
+        ("company_name", "company_name VARCHAR(150) DEFAULT NULL"),
+        ("address1", "address1 VARCHAR(255) DEFAULT NULL"),
+        ("address2", "address2 VARCHAR(255) DEFAULT NULL"),
+        ("city", "city VARCHAR(100) DEFAULT NULL"),
+        ("state", "state VARCHAR(100) DEFAULT NULL"),
+        ("pincode", "pincode VARCHAR(20) DEFAULT NULL"),
+        ("gstin", "gstin VARCHAR(20) DEFAULT NULL"),
+        ("phone", "phone VARCHAR(20) DEFAULT NULL"),
+        ("email", "email VARCHAR(100) DEFAULT NULL"),
+        ("product_prefix", "product_prefix VARCHAR(20) DEFAULT NULL"),
+    ):
+        _add_column(cur, "company", column, ddl)
+    if _index_exists(cur, "company", "uq_company_tenant"):
+        return
+    if not _has_column(cur, "company", "tenant_id"):
+        return
+    groups = _duplicate_group_rows(cur, "company", ("tenant_id",))
+    if groups:
+        _log.warning(
+            "Skipped uq_company_tenant because %s tenant_id values already have more than one company row",
+            len(groups),
+        )
+        return
+    _ensure_unique(cur, "company", "uq_company_tenant", ("tenant_id",))
 
 
 def _ensure_tenants(cur):

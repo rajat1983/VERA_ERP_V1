@@ -163,6 +163,71 @@ def test_setup_link_is_single_use(shop):
         user_model.complete_password_setup(token, "Newpass99")
 
 
+def _platform_client(platform_id):
+    client = app.test_client()
+    with client.session_transaction() as sess:
+        sess["platform_user_id"] = platform_id
+        sess["platform_email"] = PLATFORM_EMAIL
+        sess["platform_session_version"] = 1
+        sess["_csrf"] = "tok"
+        sess["_last_seen"] = time.time()
+    return client
+
+
+def test_email_log_shows_status_and_resends_a_failure(shop, monkeypatch):
+    calls = {"n": 0}
+
+    def fake(to_email, subject, html, smtp):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return False, "mailbox busy"
+        return True, ""
+
+    monkeypatch.setattr("services.notifications.engine.deliver", fake)
+    notify_shop_registered(shop["tenant"]["id"], shop["platform_id"])
+    client = _platform_client(shop["platform_id"])
+    page = client.get("/platform/notifications/history")
+    body = page.get_data(as_text=True)
+    assert page.status_code == 200
+    assert "Email log" in body
+    assert "asha-notify@vera.local" in body
+    assert "Failed" in body
+    assert "Resend" in body
+    failed_only = client.get("/platform/notifications/history?status=failed&q=asha-notify")
+    failed_html = failed_only.get_data(as_text=True)
+    assert "asha-notify@vera.local" in failed_html
+    assert "Page 1 of 1" in failed_html
+    sent_only = client.get("/platform/notifications/history?status=sent")
+    assert "No emails match this filter." in sent_only.get_data(as_text=True)
+    logs = [row for row in notification_model.list_logs() if row["shop_code"] == CODE]
+    shop_log = next(row for row in logs if row["recipient"] == "asha-notify@vera.local")
+    detail = client.get("/platform/notifications/history/%s" % shop_log["id"])
+    assert detail.status_code == 200
+    assert b"mailbox busy" in detail.data
+    assert b"Resend to asha-notify@vera.local" in detail.data
+    resent = client.post(
+        "/platform/notifications/history/%s/retry" % shop_log["id"],
+        data={"csrf_token": "tok"},
+        follow_redirects=True,
+    )
+    resent_html = resent.get_data(as_text=True)
+    assert "Mail resent to asha-notify@vera.local." in resent_html
+    assert "Sent" in resent_html
+    assert "Resend to asha-notify@vera.local" not in resent_html
+    sent_again = client.post(
+        "/platform/notifications/history/%s/retry" % notification_model.find_log(
+            "SHOP_REGISTERED", shop_log["template_id"], shop["tenant"]["id"]
+        )["id"],
+        data={"csrf_token": "tok"},
+        follow_redirects=True,
+    )
+    assert "already sent" in sent_again.get_data(as_text=True)
+    guest = app.test_client()
+    blocked = guest.get("/platform/notifications/history")
+    assert blocked.status_code in (302, 401)
+    assert "/platform/login" in blocked.headers.get("Location", "")
+
+
 def test_profile_and_template_pages(shop):
     updated = platform_user_model.update_profile(
         shop["platform_id"],

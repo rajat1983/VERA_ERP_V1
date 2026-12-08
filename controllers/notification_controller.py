@@ -3,6 +3,7 @@ import logging
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
 from models import notification_model
+from utils.product_validate import parse_page
 from services.notifications.engine import (
     FUTURE_EVENTS,
     render_text,
@@ -15,6 +16,8 @@ from services.notifications.delivery import deliver
 logger = logging.getLogger(__name__)
 
 notification_bp = Blueprint("notifications", __name__, url_prefix="/platform/notifications")
+LOG_PAGE_SIZE = 25
+LOG_STATUSES = ("sent", "failed", "pending")
 
 _SAMPLE = {
     "shop_name": "Sample Shop",
@@ -93,22 +96,65 @@ def edit(template_id):
     )
 
 
+def _log_filters():
+    status = (request.args.get("status") or request.form.get("status") or "").strip().lower()
+    if status not in LOG_STATUSES:
+        status = ""
+    search = (request.args.get("q") or request.form.get("q") or "").strip()[:80]
+    return status, search
+
+
 @notification_bp.route("/history")
 def history():
-    return render_template("platform/notifications/history.html", logs=notification_model.list_logs())
+    status, search = _log_filters()
+    total = notification_model.count_logs(status or None, search)
+    pages = max(1, (total + LOG_PAGE_SIZE - 1) // LOG_PAGE_SIZE)
+    page = min(parse_page(request.args.get("page")), pages)
+    logs = notification_model.list_logs(
+        limit=LOG_PAGE_SIZE,
+        offset=(page - 1) * LOG_PAGE_SIZE,
+        status=status or None,
+        search=search,
+    )
+    return render_template(
+        "platform/notifications/history.html",
+        logs=logs,
+        counts=notification_model.log_summary(),
+        status=status,
+        q=search,
+        page=page,
+        pages=pages,
+        total=total,
+    )
+
+
+@notification_bp.route("/history/<int:log_id>")
+def log_detail(log_id):
+    row = notification_model.get_log_view(log_id)
+    if not row:
+        abort(404)
+    return render_template("platform/notifications/log.html", row=row)
 
 
 @notification_bp.route("/history/<int:log_id>/retry", methods=["POST"])
 def retry(log_id):
+    status, search = _log_filters()
     try:
-        retry_log(log_id)
-        flash("Notification retry finished. Check the history for the result.", "success")
+        fresh = retry_log(log_id)
+        if fresh["status"] == "sent":
+            flash("Mail resent to %s." % fresh["recipient"], "success")
+        else:
+            flash(
+                "Resend to %s failed. %s" % (fresh["recipient"], fresh.get("error_message") or "Check the log."),
+                "danger",
+            )
+        return redirect(url_for("notifications.log_detail", log_id=fresh["id"]))
     except ValueError as exc:
         flash(str(exc), "warning")
     except Exception:
         logger.exception("Notification retry failed")
-        flash("Could not retry that notification.", "danger")
-    return redirect(url_for("notifications.history"))
+        flash("Could not resend that email.", "danger")
+    return redirect(url_for("notifications.history", status=status or None, q=search or None))
 
 
 @notification_bp.route("/email", methods=["GET", "POST"])

@@ -72,22 +72,79 @@ def save_template(template_id, name, subject, body_html, is_enabled):
         conn.close()
 
 
-def list_logs(limit=100):
+def _log_where(status, search):
+    clauses = []
+    params = []
+    if status:
+        clauses.append("l.status=%s")
+        params.append(status)
+    term = (search or "").strip()
+    if term:
+        like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        clauses.append(
+            "("
+            "l.recipient LIKE %s ESCAPE '\\\\' OR l.subject LIKE %s ESCAPE '\\\\' "
+            "OR IFNULL(t.shop_code, '') LIKE %s ESCAPE '\\\\' "
+            "OR IFNULL(t.name, '') LIKE %s ESCAPE '\\\\'"
+            ")"
+        )
+        params.extend([like, like, like, like])
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    return where, params
+
+
+_LOG_FROM = """
+    FROM notification_logs l
+    JOIN notification_templates n ON n.id = l.template_id
+    LEFT JOIN tenants t ON t.id = l.tenant_id
+"""
+
+
+def list_logs(limit=100, offset=0, status=None, search=""):
+    where, params = _log_where(status, search)
     conn = get_db_connection()
     cur = conn.cursor()
     try:
         cur.execute(
             """
-            SELECT l.*, n.name AS template_name, t.shop_code
-            FROM notification_logs l
-            JOIN notification_templates n ON n.id = l.template_id
-            LEFT JOIN tenants t ON t.id = l.tenant_id
-            ORDER BY l.id DESC
-            LIMIT %s
-            """,
-            (int(limit),),
+            SELECT l.*, n.name AS template_name, t.shop_code, t.name AS shop_name
+            """
+            + _LOG_FROM
+            + where
+            + " ORDER BY l.id DESC LIMIT %s OFFSET %s",
+            params + [int(limit), int(offset)],
         )
         return cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def count_logs(status=None, search=""):
+    where, params = _log_where(status, search)
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT COUNT(*) AS c " + _LOG_FROM + where, params)
+        return int(cur.fetchone()["c"])
+    finally:
+        cur.close()
+        conn.close()
+
+
+def log_summary():
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT status, COUNT(*) AS c FROM notification_logs GROUP BY status")
+        counts = {"sent": 0, "failed": 0, "pending": 0}
+        for row in cur.fetchall():
+            status = row["status"]
+            if status not in counts:
+                counts[status] = 0
+            counts[status] = int(row["c"])
+        counts["total"] = sum(counts.values())
+        return counts
     finally:
         cur.close()
         conn.close()
@@ -98,6 +155,41 @@ def get_log(log_id):
     cur = conn.cursor()
     try:
         cur.execute("SELECT * FROM notification_logs WHERE id=%s", (log_id,))
+        return cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def get_log_view(log_id):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT l.*, n.name AS template_name, t.shop_code, t.name AS shop_name
+            """
+            + _LOG_FROM
+            + " WHERE l.id=%s",
+            (log_id,),
+        )
+        return cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+
+
+def find_log(event_code, template_id, tenant_id):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT * FROM notification_logs
+            WHERE event_code=%s AND template_id=%s AND tenant_id=%s
+            """,
+            (event_code, template_id, tenant_id),
+        )
         return cur.fetchone()
     finally:
         cur.close()

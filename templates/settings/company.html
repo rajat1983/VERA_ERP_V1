@@ -1,62 +1,104 @@
 {% extends "base.html" %}
 {% from "_macros.html" import csrf_input %}
-{% block title %}Company settings — VERA ERP{% endblock %}
+{% block title %}Shop Details — VERA ERP{% endblock %}
 {% block page_title %}Settings{% endblock %}
 {% block content %}
 <div class="page-header">
   <div>
-    <h1>Company settings</h1>
-    <p>Used on invoices and product codes. Admin only.</p>
+    <h1>Shop Details</h1>
+    <p>Used on invoices and new product codes. Admin only.</p>
   </div>
 </div>
-<div class="form-card" style="max-width:760px">
-  <form method="post">
+<div class="form-card settings-form" style="max-width:760px">
+  <form method="post" id="shopDetailsForm" novalidate>
     {{ csrf_input() }}
     <div class="row g-3">
-      <div class="col-md-8">
-        <label class="form-label" for="company_name">Company name</label>
-        <input id="company_name" name="company_name" class="form-control" value="{{ company.company_name or '' }}">
+      <div class="col-12 col-md-8">
+        <label class="form-label" for="company_name">Shop Name <span class="text-danger">*</span></label>
+        <input id="company_name" name="company_name" class="form-control{% if errors.company_name %} is-invalid{% endif %}" required maxlength="150" autocomplete="organization"
+               value="{{ company.company_name or '' }}" aria-describedby="company_name_error" aria-invalid="{{ 'true' if errors.company_name else 'false' }}">
+        <div class="field-error" id="company_name_error" role="alert" {% if not errors.company_name %}hidden{% endif %}>{{ errors.company_name or '' }}</div>
       </div>
-      <div class="col-md-4">
-        <label class="form-label" for="product_prefix">Product prefix</label>
-        <input id="product_prefix" name="product_prefix" class="form-control" value="{{ company.product_prefix or '' }}">
+      <div class="col-12 col-md-4">
+        <label class="form-label" for="product_prefix">Product prefix <span class="text-muted fw-normal">Optional</span></label>
+        <input id="product_prefix" name="product_prefix" class="form-control{% if errors.product_prefix %} is-invalid{% endif %}" maxlength="20" autocomplete="off"
+               value="{{ company.product_prefix or '' }}" aria-describedby="product_prefix_help product_prefix_error" aria-invalid="{{ 'true' if errors.product_prefix else 'false' }}">
+        <div class="form-text" id="product_prefix_help">Letters, numbers, hyphen, and underscore. Used on new product codes.</div>
+        <div class="field-error" id="product_prefix_error" role="alert" {% if not errors.product_prefix %}hidden{% endif %}>{{ errors.product_prefix or '' }}</div>
       </div>
-      <div class="col-md-6">
-        <label class="form-label" for="gstin">GSTIN</label>
-        <input id="gstin" name="gstin" class="form-control" value="{{ company.gstin or '' }}">
+      <div class="col-12 col-md-6">
+        <label class="form-label" for="gstin">GSTIN <span class="text-muted fw-normal">Optional</span></label>
+        <input id="gstin" name="gstin" class="form-control{% if errors.gstin %} is-invalid{% endif %}" maxlength="15" autocapitalize="characters" autocomplete="off"
+               value="{{ company.gstin or '' }}" aria-describedby="gstin_help gstin_error" aria-invalid="{{ 'true' if errors.gstin else 'false' }}">
+        <div class="form-text" id="gstin_help">15-character GSTIN. Leave blank if the shop is not registered.</div>
+        <div class="field-error" id="gstin_error" role="alert" {% if not errors.gstin %}hidden{% endif %}>{{ errors.gstin or '' }}</div>
       </div>
-      <div class="col-md-6">
-        <label class="form-label" for="phone">Phone</label>
-        <input id="phone" name="phone" class="form-control" value="{{ company.phone or '' }}">
+      <div class="col-12 col-md-6">
+        <label class="form-label" for="phone">Phone <span class="text-muted fw-normal">Optional</span></label>
+        <input id="phone" name="phone" type="tel" class="form-control{% if errors.phone %} is-invalid{% endif %}" maxlength="20" autocomplete="tel"
+               value="{{ company.phone or '' }}" aria-describedby="phone_help phone_error" aria-invalid="{{ 'true' if errors.phone else 'false' }}">
+        <div class="form-text" id="phone_help">Digits, spaces, and + - ( ).</div>
+        <div class="field-error" id="phone_error" role="alert" {% if not errors.phone %}hidden{% endif %}>{{ errors.phone or '' }}</div>
       </div>
       <div class="col-12">
-        <label class="form-label" for="email">Email</label>
-        <input id="email" name="email" class="form-control" value="{{ company.email or '' }}">
+        <label class="form-label" for="email">Email <span class="text-muted fw-normal">Optional</span></label>
+        <input id="email" name="email" type="email" class="form-control{% if errors.email %} is-invalid{% endif %}" maxlength="100" autocomplete="email"
+               value="{{ company.email or '' }}" aria-describedby="email_error" aria-invalid="{{ 'true' if errors.email else 'false' }}">
+        <div class="field-error" id="email_error" role="alert" {% if not errors.email %}hidden{% endif %}>{{ errors.email or '' }}</div>
       </div>
       <div class="col-12">
-        <label class="form-label" for="address1">Address 1</label>
-        <input id="address1" name="address1" class="form-control" value="{{ company.address1 or '' }}">
+        <label class="form-label" for="address1">Address 1 <span class="text-muted fw-normal">Optional</span></label>
+        <input id="address1" name="address1" class="form-control{% if errors.address1 %} is-invalid{% endif %}" maxlength="255" autocomplete="address-line1"
+               value="{{ company.address1 or '' }}" aria-describedby="address1_error" aria-invalid="{{ 'true' if errors.address1 else 'false' }}">
+        <div class="field-error" id="address1_error" role="alert" {% if not errors.address1 %}hidden{% endif %}>{{ errors.address1 or '' }}</div>
       </div>
       <div class="col-12">
-        <label class="form-label" for="address2">Address 2</label>
-        <input id="address2" name="address2" class="form-control" value="{{ company.address2 or '' }}">
+        <label class="form-label" for="address2">Address 2 <span class="text-muted fw-normal">Optional</span></label>
+        <input id="address2" name="address2" class="form-control{% if errors.address2 %} is-invalid{% endif %}" maxlength="255" autocomplete="address-line2"
+               value="{{ company.address2 or '' }}" aria-describedby="address2_error" aria-invalid="{{ 'true' if errors.address2 else 'false' }}">
+        <div class="field-error" id="address2_error" role="alert" {% if not errors.address2 %}hidden{% endif %}>{{ errors.address2 or '' }}</div>
       </div>
-      <div class="col-md-4">
-        <label class="form-label" for="city">City</label>
-        <input id="city" name="city" class="form-control" value="{{ company.city or '' }}">
+      <div class="col-12 col-md-4">
+        <label class="form-label" for="city">City <span class="text-muted fw-normal">Optional</span></label>
+        <input id="city" name="city" class="form-control{% if errors.city %} is-invalid{% endif %}" maxlength="100" autocomplete="address-level2"
+               value="{{ company.city or '' }}" aria-describedby="city_error" aria-invalid="{{ 'true' if errors.city else 'false' }}">
+        <div class="field-error" id="city_error" role="alert" {% if not errors.city %}hidden{% endif %}>{{ errors.city or '' }}</div>
       </div>
-      <div class="col-md-4">
-        <label class="form-label" for="state">State</label>
-        <input id="state" name="state" class="form-control" value="{{ company.state or '' }}">
+      <div class="col-12 col-md-4">
+        <label class="form-label" for="state">State <span class="text-muted fw-normal">Optional</span></label>
+        <input id="state" name="state" class="form-control{% if errors.state %} is-invalid{% endif %}" maxlength="100" autocomplete="address-level1"
+               value="{{ company.state or '' }}" aria-describedby="state_error" aria-invalid="{{ 'true' if errors.state else 'false' }}">
+        <div class="field-error" id="state_error" role="alert" {% if not errors.state %}hidden{% endif %}>{{ errors.state or '' }}</div>
       </div>
-      <div class="col-md-4">
-        <label class="form-label" for="pincode">Pincode</label>
-        <input id="pincode" name="pincode" class="form-control" value="{{ company.pincode or '' }}">
+      <div class="col-12 col-md-4">
+        <label class="form-label" for="pincode">Pincode <span class="text-muted fw-normal">Optional</span></label>
+        <input id="pincode" name="pincode" class="form-control{% if errors.pincode %} is-invalid{% endif %}" maxlength="6" inputmode="numeric" autocomplete="postal-code"
+               value="{{ company.pincode or '' }}" aria-describedby="pincode_help pincode_error" aria-invalid="{{ 'true' if errors.pincode else 'false' }}">
+        <div class="form-text" id="pincode_help">6 digits.</div>
+        <div class="field-error" id="pincode_error" role="alert" {% if not errors.pincode %}hidden{% endif %}>{{ errors.pincode or '' }}</div>
       </div>
     </div>
     <div class="doc-actions">
-      <button class="btn btn-primary">Save settings</button>
+      <button class="btn btn-primary" type="submit" id="shopDetailsSave">Save shop details</button>
     </div>
   </form>
 </div>
+{% endblock %}
+{% block extra_js %}
+<script>
+(function () {
+  var form = document.getElementById("shopDetailsForm");
+  if (!form) return;
+  var locked = false;
+  form.addEventListener("submit", function (event) {
+    if (locked) {
+      event.preventDefault();
+      return;
+    }
+    locked = true;
+    var button = document.getElementById("shopDetailsSave");
+    if (button) button.textContent = "Saving…";
+  });
+})();
+</script>
 {% endblock %}
