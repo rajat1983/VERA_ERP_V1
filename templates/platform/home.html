@@ -96,4 +96,31 @@
     </div>
   </div>
 </div>
+<div class="row g-2 mt-1">
+  <div class="col-md-6">
+    <div class="page-card">
+      <div class="page-card-title">Subscription cash collected</div>
+      <div class="card-body py-3">
+        <div class="fs-3 fw-semibold lh-1">₹ {{ "{:,.2f}".format(collected.amount) }}</div>
+        <div class="text-muted small mt-1">{{ collected.count }} captured payment{{ '' if collected.count == 1 else 's' }} from platform payments</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-6">
+    <div class="page-card">
+      <div class="page-card-title">Webhook failures</div>
+      <div class="card-body py-3">
+        {% if webhook_failures %}
+        <ul class="mb-0 small">
+          {% for row in webhook_failures %}
+          <li>{{ row.created_at }} — {{ row.detail }}</li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <div class="text-muted small">No failed webhooks recorded.</div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}

@@ -462,6 +462,8 @@ def ensure_schema():
         _ensure_services(cur)
         _ensure_tenants(cur)
         _ensure_pos_checkout_requests(cur)
+        _ensure_phase1_money(cur)
+        _ensure_phase4(cur)
         _ensure_company(cur)
         _ensure_report_indexes(cur)
         _ensure_notifications(cur)
@@ -616,6 +618,61 @@ def _ensure_pos_checkout_requests(cur):
     _ensure_unique(cur, "pos_sales", "uq_pos_sales_tenant_request", ("tenant_id", "checkout_request_id"))
 
 
+def _ensure_phase1_money(cur):
+    """Idempotency keys, POS refunds, and day-close amounts."""
+    if _has_table(cur, "sales") and _has_column(cur, "sales", "tenant_id"):
+        _add_column(cur, "sales", "client_request_id", "client_request_id VARCHAR(64) DEFAULT NULL")
+        if not _index_exists(cur, "sales", "uq_sales_tenant_request"):
+            groups = _duplicate_group_rows(cur, "sales", ("tenant_id", "client_request_id"))
+            if not groups:
+                _ensure_unique(cur, "sales", "uq_sales_tenant_request", ("tenant_id", "client_request_id"))
+    if _has_table(cur, "payments") and _has_column(cur, "payments", "tenant_id"):
+        _add_column(cur, "payments", "client_request_id", "client_request_id VARCHAR(64) DEFAULT NULL")
+        _add_column(cur, "payments", "reverses_payment_id", "reverses_payment_id INT DEFAULT NULL")
+        if not _index_exists(cur, "payments", "uq_payments_tenant_request"):
+            groups = _duplicate_group_rows(cur, "payments", ("tenant_id", "client_request_id"))
+            if not groups:
+                _ensure_unique(cur, "payments", "uq_payments_tenant_request", ("tenant_id", "client_request_id"))
+    if _has_table(cur, "vendor_payments") and _has_column(cur, "vendor_payments", "tenant_id"):
+        _add_column(cur, "vendor_payments", "client_request_id", "client_request_id VARCHAR(64) DEFAULT NULL")
+        _add_column(
+            cur,
+            "vendor_payments",
+            "reverses_payment_id",
+            "reverses_payment_id INT DEFAULT NULL",
+        )
+        if not _index_exists(cur, "vendor_payments", "uq_vendor_payments_tenant_request"):
+            groups = _duplicate_group_rows(cur, "vendor_payments", ("tenant_id", "client_request_id"))
+            if not groups:
+                _ensure_unique(
+                    cur,
+                    "vendor_payments",
+                    "uq_vendor_payments_tenant_request",
+                    ("tenant_id", "client_request_id"),
+                )
+    if _has_table(cur, "pos_sessions"):
+        _add_column(cur, "pos_sessions", "opening_float", "opening_float DECIMAL(12,2) DEFAULT NULL")
+        _add_column(cur, "pos_sessions", "counted_cash", "counted_cash DECIMAL(12,2) DEFAULT NULL")
+        _add_column(cur, "pos_sessions", "expected_cash", "expected_cash DECIMAL(12,2) DEFAULT NULL")
+        _add_column(cur, "pos_sessions", "variance_amount", "variance_amount DECIMAL(12,2) DEFAULT NULL")
+    if not _has_table(cur, "pos_refunds"):
+        cur.execute(
+            """
+            CREATE TABLE pos_refunds (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                pos_sale_id INT NOT NULL,
+                amount DECIMAL(12,2) NOT NULL,
+                client_request_id VARCHAR(64) DEFAULT NULL,
+                created_by INT DEFAULT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_pos_refunds_sale (tenant_id, pos_sale_id),
+                UNIQUE KEY uq_pos_refunds_request (tenant_id, client_request_id)
+            )
+            """
+        )
+
+
 def _ensure_services(cur):
     if not _has_table(cur, "services"):
         cur.execute(
@@ -650,6 +707,70 @@ def _ensure_services(cur):
         )
     # Tenant-scoped seeding runs from ensure_service_uniques after any leftover
     # global UNIQUE(name) on service_categories is dropped.
+
+
+def _ensure_phase4(cur):
+    if not _has_table(cur, "expenses"):
+        cur.execute(
+            """
+            CREATE TABLE expenses (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                expense_no VARCHAR(40) NOT NULL,
+                expense_date DATE NOT NULL,
+                paid_from VARCHAR(10) NOT NULL,
+                notes VARCHAR(255) DEFAULT NULL,
+                subtotal DECIMAL(12,2) NOT NULL,
+                gst_amount DECIMAL(12,2) NOT NULL,
+                total_amount DECIMAL(12,2) NOT NULL,
+                created_by INT DEFAULT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_expenses_tenant_no (tenant_id, expense_no),
+                KEY idx_expenses_tenant_date (tenant_id, expense_date)
+            )
+            """
+        )
+    if not _has_table(cur, "expense_lines"):
+        cur.execute(
+            """
+            CREATE TABLE expense_lines (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                expense_id INT NOT NULL,
+                description VARCHAR(200) NOT NULL,
+                amount DECIMAL(12,2) NOT NULL,
+                tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0,
+                line_gst DECIMAL(12,2) NOT NULL DEFAULT 0,
+                line_total DECIMAL(12,2) NOT NULL,
+                KEY idx_expense_lines_parent (tenant_id, expense_id)
+            )
+            """
+        )
+    if not _has_table(cur, "credit_notes"):
+        cur.execute(
+            """
+            CREATE TABLE credit_notes (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                credit_no VARCHAR(40) NOT NULL,
+                credit_date DATE NOT NULL,
+                source_type VARCHAR(10) NOT NULL,
+                source_id INT NOT NULL,
+                amount DECIMAL(12,2) NOT NULL,
+                tax_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+                tax_rate DECIMAL(5,2) NOT NULL DEFAULT 0,
+                goods_returned TINYINT(1) NOT NULL DEFAULT 0,
+                stock_restored TINYINT(1) NOT NULL DEFAULT 0,
+                reason VARCHAR(255) DEFAULT NULL,
+                client_request_id VARCHAR(64) DEFAULT NULL,
+                created_by INT DEFAULT NULL,
+                created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_credit_notes_tenant_no (tenant_id, credit_no),
+                UNIQUE KEY uq_credit_notes_tenant_request (tenant_id, client_request_id),
+                KEY idx_credit_notes_source (tenant_id, source_type, source_id)
+            )
+            """
+        )
 
 
 def apply_tenant_id_mapping(cur, default_id=None):
@@ -763,6 +884,9 @@ _TENANT_TABLES = (
     "pos_sales",
     "pos_sale_items",
     "pos_payments",
+    "expenses",
+    "expense_lines",
+    "credit_notes",
 )
 
 _LOOKUP_TENANT_TABLES = {
@@ -2007,7 +2131,50 @@ def _ensure_notifications(cur):
     seeds = (
         ("SHOP_REGISTERED", "Shop admin welcome", "shop_admin", "Your VERA ERP shop {{shop_name}} is ready", shop_body),
         ("SHOP_REGISTERED", "Super Admin shop notice", "super_admin", "New shop registered: {{shop_name}}", admin_body),
+        (
+            "SUBSCRIPTION_ACTIVATED",
+            "Plan activated",
+            "shop_admin",
+            "Your VERA ERP plan is active",
+            "<p>{{shop_name}} ({{shop_code}}) is on {{plan_name}}.</p>"
+            "<p>Start: {{plan_start_date}}<br>End: {{plan_end_date}}</p>"
+            "<p>Sign in at {{login_url}}.</p>",
+        ),
+        (
+            "SUBSCRIPTION_ACTIVATED",
+            "Plan activated notice",
+            "super_admin",
+            "Plan activated for {{shop_name}}",
+            "<p>{{shop_name}} ({{shop_code}}) is on {{plan_name}} until {{plan_end_date}}.</p>"
+            "<p>Shop admin: {{admin_name}} ({{admin_email}})</p>",
+        ),
+        (
+            "SUBSCRIPTION_EXPIRY_REMINDER",
+            "Plan ending in 7 days",
+            "shop_admin",
+            "{{shop_name}} plan ends on {{plan_end_date}}",
+            "<p>Your {{plan_name}} plan for {{shop_name}} ends in 7 days, on {{plan_end_date}}.</p>"
+            "<p>Sign in at {{login_url}} to renew.</p>",
+        ),
+        (
+            "PAYMENT_SUCCESS",
+            "Subscription payment received",
+            "shop_admin",
+            "Payment received for {{shop_name}}",
+            "<p>We received {{payment_amount}} for {{plan_name}}.</p>"
+            "<p>The plan runs until {{plan_end_date}}. Sign in at {{login_url}}.</p>",
+        ),
     )
+    live_copy = {
+        "SUBSCRIPTION_ACTIVATED": "Shop and Super Admin email when a plan is activated.",
+        "SUBSCRIPTION_EXPIRY_REMINDER": "Shop email when an active plan ends in 7 days.",
+        "PAYMENT_SUCCESS": "Shop email when a subscription payment is captured.",
+    }
+    for code, description in live_copy.items():
+        cur.execute(
+            "UPDATE notification_events SET is_live=1, description=%s WHERE code=%s",
+            (description, code),
+        )
     for event_code, name, kind, subject, body in seeds:
         cur.execute(
             """

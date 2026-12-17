@@ -2,7 +2,7 @@
 {% block title %}Point Of Sale — VERA ERP{% endblock %}
 {% block page_title %}Point Of Sale{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/vera-pos.css') }}?v=2">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/vera-pos.css') }}?v=4">
 {% endblock %}
 {% block content %}
 <div class="pos-page" id="posApp"
@@ -16,11 +16,27 @@
   <div class="pos-main">
     <div class="pos-head">
       <h1>Point of Sale</h1>
-      <div class="pos-search-wrap">
-        <i class="bi bi-search"></i>
-        <input type="search" id="posSearch" class="form-control" placeholder="Search products by name or SKU" autocomplete="off">
-      </div>
+    </div>
+    <div class="pos-day-row">
       <button type="button" id="posDayBtn" class="pos-day-btn"></button>
+      {% if can('adjust') or can('admin') %}
+      <form method="post" action="{{ url_for('pos.session_close') }}" id="posCloseDay" class="pos-close-day{% if session_info %} is-open{% endif %}">
+        <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
+        <div class="pos-close-field">
+          <label for="opening_float">Opening float</label>
+          <input id="opening_float" name="opening_float" class="form-control form-control-sm" inputmode="decimal" value="0">
+        </div>
+        <div class="pos-close-field">
+          <label for="counted_cash">Counted cash</label>
+          <input id="counted_cash" name="counted_cash" class="form-control form-control-sm" inputmode="decimal" required>
+        </div>
+        <button type="submit" class="btn btn-sm btn-outline-secondary">Close day</button>
+      </form>
+      {% endif %}
+    </div>
+    <div class="pos-search-wrap">
+      <i class="bi bi-search"></i>
+      <input type="search" id="posSearch" class="form-control" placeholder="Search products by name or SKU" autocomplete="off">
     </div>
 
     <div class="pos-cats" id="posCats"></div>
@@ -128,5 +144,5 @@
 </div>
 {% endblock %}
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/pos.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/pos.js') }}?v=5"></script>
 {% endblock %}

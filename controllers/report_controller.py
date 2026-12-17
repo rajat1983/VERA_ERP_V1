@@ -132,8 +132,8 @@ def purchases():
     return _show(
         "Purchase report",
         "purchase-report.csv",
-        ["Purchase No", "Date", "Vendor", "Discount %", "GST", "Total", "Status"],
-        ["purchase_no", "purchase_date", "vendor_name", "discount", "gst_amount", "total_amount", "status"],
+        ["Purchase No", "Date", "Vendor", "Discount %", "GST", "Total", "Paid", "Due", "Status"],
+        ["purchase_no", "purchase_date", "vendor_name", "discount", "gst_amount", "total_amount", "paid_amount", "due", "status"],
         from_date,
         to_date,
         date_error,
@@ -149,8 +149,8 @@ def stock():
     return _show(
         "Stock report",
         "stock-report.csv",
-        ["SKU", "Name", "Qty", "Reorder", "Cost", "Selling", "Status"],
-        ["sku", "name", "stock_qty", "reorder_level", "cost_price", "selling_price", "status"],
+        ["SKU", "Name", "On hand", "Ledger", "Reorder", "Cost", "Selling", "Status"],
+        ["sku", "name", "stock_qty", "ledger_qty", "reorder_level", "cost_price", "selling_price", "status"],
         from_date,
         to_date,
         None,
@@ -167,8 +167,8 @@ def low_stock():
     return _show(
         "Low stock report",
         "low-stock-report.csv",
-        ["SKU", "Name", "Qty", "Reorder", "Threshold"],
-        ["sku", "name", "stock_qty", "reorder_level", "threshold"],
+        ["SKU", "Name", "On hand", "Ledger", "Reorder", "Threshold"],
+        ["sku", "name", "stock_qty", "ledger_qty", "reorder_level", "threshold"],
         from_date,
         to_date,
         None,
@@ -193,6 +193,27 @@ def payments():
         lambda: report_model.payment_report_count(from_date, to_date),
         lambda limit, offset: report_model.payment_report(from_date, to_date, limit, offset),
         lambda: report_model.iter_payment_report(from_date, to_date),
+    )
+
+
+@report_bp.route("/reports/tax")
+def tax():
+    from_date, to_date, date_error = _range()
+
+    def rows():
+        return report_model.tax_summary(from_date, to_date)
+
+    return _show(
+        "Tax summary",
+        "tax-summary.csv",
+        ["Side", "Source", "Rate %", "Taxable", "Tax"],
+        ["side", "source", "tax_rate", "taxable", "tax_amount"],
+        from_date,
+        to_date,
+        date_error,
+        lambda: len(rows()),
+        lambda limit, offset: rows()[offset:offset + limit],
+        rows,
     )
 
 

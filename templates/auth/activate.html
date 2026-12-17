@@ -1,0 +1,9 @@
+{% extends "auth/layout.html" %}
+{% block content %}
+<h1 class="h4 mb-2">Activate account</h1>
+<p class="text-muted">Confirm this activation. Opening the link does not change the account.</p>
+<form method="post" action="{{ url_for('auth.activate', token=token) }}">
+  <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
+  <button class="btn btn-primary" type="submit">Activate account</button>
+</form>
+{% endblock %}

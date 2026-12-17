@@ -27,6 +27,14 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  margin-bottom: 10px;
+}
+
+.pos-day-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 12px;
 }
 
@@ -38,8 +46,8 @@
 }
 
 .pos-search-wrap {
-  flex: 1;
   position: relative;
+  margin-bottom: 12px;
 }
 
 .pos-search-wrap i {
@@ -70,6 +78,55 @@
 .pos-day-btn.is-open {
   background: #dcfce7;
   color: #166534;
+}
+
+.pos-close-day {
+  display: none;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 10px;
+  margin: 0;
+  margin-left: auto;
+}
+
+.pos-close-day.is-open {
+  display: flex;
+}
+
+.pos-close-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 150px;
+}
+
+.pos-close-field label {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--vera-muted);
+}
+
+.pos-close-day .btn {
+  height: 31px;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .pos-day-row {
+    flex-wrap: wrap;
+  }
+
+  .pos-close-day.is-open {
+    flex-wrap: wrap;
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .pos-close-field {
+    flex: 1;
+    width: auto;
+  }
 }
 
 .pos-cats {
@@ -218,15 +275,26 @@
   margin: 0;
 }
 
+.pos-meta {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .pos-price {
   font-weight: 700;
   color: var(--vera-primary);
   font-size: 0.88rem;
+  white-space: nowrap;
+  flex: none;
 }
 
 .pos-pack {
   color: var(--vera-muted);
   font-size: 0.7rem;
+  line-height: 1.25;
+  text-align: right;
 }
 
 .pos-card-actions {

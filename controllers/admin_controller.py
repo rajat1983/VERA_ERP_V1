@@ -1,6 +1,5 @@
-from flask import Blueprint, flash, redirect, render_template, request, url_for
-from models import admin_model
-from utils.audit import write_audit
+from flask import Blueprint, flash, redirect, render_template, request, session, url_for
+from models import admin_model, tenant_model
 from utils.auth import admin_required
 
 admin_bp = Blueprint("admin", __name__)
@@ -9,28 +8,22 @@ admin_bp = Blueprint("admin", __name__)
 @admin_bp.route("/admin")
 @admin_required
 def utilities():
-    return render_template("admin/utilities.html")
+    tenant = tenant_model.get_by_id(session.get("tenant_id"))
+    return render_template("admin/utilities.html", shop_code=(tenant or {}).get("shop_code") or "")
 
 
 @admin_bp.route("/admin/clear-transactions", methods=["POST"])
 @admin_required
 def clear_transactions():
+    tenant = tenant_model.get_by_id(session.get("tenant_id"))
+    expected = (tenant or {}).get("shop_code") or ""
+    typed = (request.form.get("shop_code") or "").strip().upper()
+    if not expected or typed != expected.upper():
+        flash("Type this shop's code to clear its transactions.", "warning")
+        return redirect(url_for("admin.utilities"))
     try:
         admin_model.clear_transaction_data()
-        write_audit("DEACTIVATE", "admin", "transactions", None, "clear transactions")
         flash("Transaction data cleared.", "success")
     except Exception:
         flash("Could not clear transactions.", "danger")
-    return redirect(url_for("dashboard.dashboard"))
-
-
-@admin_bp.route("/admin/reset-database", methods=["POST"])
-@admin_required
-def reset_database():
-    try:
-        admin_model.reset_database()
-        write_audit("DEACTIVATE", "admin", "database", None, "reset database")
-        flash("Database reset complete.", "success")
-    except Exception:
-        flash("Could not reset the database.", "danger")
     return redirect(url_for("dashboard.dashboard"))

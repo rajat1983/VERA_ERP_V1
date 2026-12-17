@@ -15,46 +15,30 @@ def get_all_vendors(search, limit, offset):
 
     like = f"%{search or ''}%"
 
-    cur.execute("""
-
-        SELECT *
-
-        FROM vendors
-
-        WHERE tenant_id=%s AND (
-
-            vendor_code LIKE %s
-
-            OR name LIKE %s
-
-            OR phone LIKE %s
-
-            OR email LIKE %s
-
-            OR gst_number LIKE %s
-
-            OR city LIKE %s
-
+    cur.execute(
+        """
+        SELECT v.*, IFNULL(open_docs.outstanding, 0) AS outstanding
+        FROM vendors v
+        LEFT JOIN (
+            SELECT vendor_id, SUM(total_amount - IFNULL(paid_amount, 0)) AS outstanding
+            FROM purchases
+            WHERE tenant_id=%s AND LOWER(status)='confirmed'
+              AND IFNULL(paid_amount, 0) < total_amount
+            GROUP BY vendor_id
+        ) open_docs ON open_docs.vendor_id = v.id
+        WHERE v.tenant_id=%s AND (
+            v.vendor_code LIKE %s
+            OR v.name LIKE %s
+            OR v.phone LIKE %s
+            OR v.email LIKE %s
+            OR v.gst_number LIKE %s
+            OR v.city LIKE %s
         )
-
-        ORDER BY id DESC
-
+        ORDER BY v.id DESC
         LIMIT %s OFFSET %s
-
-    """, (
-
-        tid(),
-        like,
-        like,
-        like,
-        like,
-        like,
-        like,
-
-        limit,
-        offset
-
-    ))
+        """,
+        (tid(), tid(), like, like, like, like, like, like, limit, offset),
+    )
 
     vendors = cur.fetchall()
 

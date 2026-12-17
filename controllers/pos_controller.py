@@ -69,6 +69,42 @@ def session_start():
     return jsonify(ok=True, session=info)
 
 
+@pos_bp.route("/pos/session/close", methods=["POST"])
+def session_close():
+    _require_pos_write()
+    if not can("adjust") and not can("admin"):
+        abort(403)
+    data = request.get_json(silent=True) or request.form
+    try:
+        result = pos_model.close_session(
+            _user_id(),
+            data.get("opening_float") or 0,
+            data.get("counted_cash"),
+        )
+    except ValueError as ex:
+        if request.is_json:
+            return jsonify(ok=False, error=str(ex)), 400
+        from flask import flash, redirect
+        flash(str(ex), "warning")
+        return redirect(url_for("pos.index"))
+    except Exception:
+        logger.exception("POS day close failed")
+        if request.is_json:
+            return jsonify(ok=False, error="Could not close the day."), 400
+        from flask import flash, redirect
+        flash("Could not close the day.", "danger")
+        return redirect(url_for("pos.index"))
+    if request.is_json:
+        return jsonify(ok=True, **{key: str(value) for key, value in result.items()})
+    from flask import flash, redirect
+    flash(
+        "Day closed. Expected cash %s, counted %s, variance %s."
+        % (result["expected_cash"], result["counted_cash"], result["variance"]),
+        "success",
+    )
+    return redirect(url_for("pos.index"))
+
+
 @pos_bp.route("/pos/complete", methods=["POST"])
 def complete():
     _require_pos_write()

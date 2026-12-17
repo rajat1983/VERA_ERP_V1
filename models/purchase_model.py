@@ -377,7 +377,13 @@ def get_all_purchases(search="", limit=10, offset=0):
     cur.execute(
         """
         SELECT p.*,
-               v.name AS vendor_name
+               v.name AS vendor_name,
+               IFNULL(p.paid_amount, 0) AS paid_amount,
+               CASE
+                 WHEN LOWER(p.status)='confirmed' AND IFNULL(p.paid_amount, 0) < p.total_amount
+                 THEN (p.total_amount - IFNULL(p.paid_amount, 0))
+                 ELSE 0
+               END AS due
         FROM purchases p
         JOIN vendors v ON p.vendor_id = v.id AND v.tenant_id = p.tenant_id
         WHERE p.tenant_id=%s
@@ -577,6 +583,16 @@ def delete_purchase(purchase_id):
         purchase = cur.fetchone()
         if not purchase:
             raise ValueError("Purchase not found.")
+        cur.execute(
+            """
+            SELECT COUNT(*) AS c
+            FROM vendor_payments
+            WHERE purchase_id=%s AND tenant_id=%s
+            """,
+            (purchase_id, tid()),
+        )
+        if int(cur.fetchone()["c"] or 0):
+            raise ValueError("Cannot delete a purchase that has a vendor payment. Cancel the bill instead.")
         cur.execute(
             """
             SELECT product_id, quantity

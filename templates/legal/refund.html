@@ -2,11 +2,21 @@
 {% block title %}Refund policy — VERA ERP{% endblock %}
 {% block heading %}Refund policy{% endblock %}
 {% block content %}
-<p>Subscription fees are for access to {{ platform_name }} for the plan duration shown at checkout.</p>
+<p>This page covers two different refunds. They are not the same action.</p>
+<h2 class="h6">Shop subscription</h2>
+<p>Subscription fees pay for access to {{ platform_name }} for the plan period shown at checkout.</p>
 <ul>
-  <li>Fees already used for an active period are generally not refundable.</li>
-  <li>If a payment is captured in error, contact us within 7 days with the platform invoice number.</li>
-  <li>Approved refunds are returned through the original Razorpay payment method where possible.</li>
+  <li>There is no button that refunds a subscription by itself. Email us with the platform invoice number.</li>
+  <li>A period that has already started is not refunded automatically.</li>
+  <li>If a payment was captured in error, write within 7 days. An approved return goes back through Razorpay, the original method, when Razorpay can do that.</li>
+</ul>
+<h2 class="h6">Point of sale</h2>
+<p>A refund on the shop till is recorded inside that shop.</p>
+<ul>
+  <li>Stock for the returned goods is put back once.</li>
+  <li>The bill is marked cancelled.</li>
+  <li>The amount leaving the till is stored on that bill. A second refund of the same bill does not pay the amount again.</li>
+  <li>That record does not refund the shop’s VERA subscription, and it is not a Razorpay refund.</li>
 </ul>
 <p>Billing support: <a href="mailto:{{ support_email }}">{{ support_email }}</a>.</p>
 {% endblock %}

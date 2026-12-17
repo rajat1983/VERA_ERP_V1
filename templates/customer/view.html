@@ -233,6 +233,33 @@ Updated On
 
 <hr>
 
+{% if (session.get('role') or '')|lower != 'staff' %}
+<h2 class="h6">Open invoices</h2>
+<p class="text-muted small">Same due amounts as Receivables aging. Outstanding ₹ {{ "%.2f"|format(outstanding or 0) }}.</p>
+<div class="table-responsive mb-3">
+  <table class="table vera-table mb-0">
+    <thead><tr><th>Invoice</th><th>Date</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th>Bucket</th></tr></thead>
+    <tbody>
+      {% for row in open_invoices %}
+      <tr>
+        <td>{{ row.invoice_no }}</td>
+        <td>{{ row.sale_date }}</td>
+        <td class="text-end">₹ {{ "%.2f"|format(row.total_amount or 0) }}</td>
+        <td class="text-end">₹ {{ "%.2f"|format(row.paid_amount or 0) }}</td>
+        <td class="text-end">₹ {{ "%.2f"|format(row.due or 0) }}</td>
+        <td>{{ row.bucket }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6"><div class="empty-state">No open invoices.</div></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="no-print"><a href="{{ url_for('customer.statement', id=customer.id) }}">Print statement</a></p>
+{% endif %}
+
+<hr>
+
 <div class="text-end">
 
 <a

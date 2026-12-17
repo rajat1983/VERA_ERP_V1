@@ -26,7 +26,7 @@
           <td>
             {% if (r.quantity or 0) >= 0 %}<span class="badge text-bg-success">In</span>
             {% else %}<span class="badge text-bg-danger">Out</span>{% endif %}
-            {{ r.movement_type }}
+            {{ r.movement_label or r.movement_type }}
           </td>
           <td class="text-end">{{ r.quantity }}</td>
           <td>{{ r.reference_type }} {{ r.reference_id }}</td>

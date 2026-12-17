@@ -25,11 +25,12 @@ from controllers.settings_controller import settings_bp
 from controllers.user_controller import user_bp
 from controllers.pos_controller import pos_bp
 from controllers.service_controller import service_bp
-from genai.routes.ai_routes import ai_bp
 from controllers.platform_controller import platform_bp
 from controllers.notification_controller import notification_bp
 from controllers.billing_controller import billing_bp
 from controllers.legal_controller import legal_bp
+from controllers.expense_controller import expense_bp
+from controllers.credit_note_controller import credit_note_bp
 from db import get_db_connection
 from models import platform_user_model, subscription_model, user_model
 from utils.auth import auth_enabled, csrf_token, validate_csrf, safe_next
@@ -100,7 +101,6 @@ app.register_blueprint(vendor_bp)
 app.register_blueprint(customer_bp)
 app.register_blueprint(sales_bp)
 app.register_blueprint(dashboard_bp)
-app.register_blueprint(ai_bp)
 app.register_blueprint(purchase_bp)
 app.register_blueprint(production_bp)
 app.register_blueprint(admin_bp)
@@ -115,6 +115,8 @@ app.register_blueprint(platform_bp)
 app.register_blueprint(notification_bp)
 app.register_blueprint(billing_bp)
 app.register_blueprint(legal_bp)
+app.register_blueprint(expense_bp)
+app.register_blueprint(credit_note_bp)
 
 
 def _safe_next(path):
@@ -135,16 +137,10 @@ def root():
 
 @app.route("/healthz")
 def healthz():
-    try:
-        conn = get_db_connection()
-        cur = conn.cursor()
-        cur.execute("SELECT 1 AS ok")
-        cur.fetchone()
-        cur.close()
-        conn.close()
-        return {"status": "ok", "db": "up"}, 200
-    except Exception:
-        return {"status": "degraded", "db": "down"}, 503
+    from utils.health import health_report
+
+    body, status = health_report()
+    return body, status
 
 
 @app.errorhandler(403)
@@ -230,6 +226,8 @@ def _guard():
         "auth.signup",
         "auth.activate",
         "auth.setup_password",
+        "auth.forgot_password",
+        "auth.reset_password",
         "auth.logout",
         "platform.login",
         "platform.logout",

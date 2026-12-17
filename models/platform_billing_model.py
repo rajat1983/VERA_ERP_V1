@@ -266,10 +266,14 @@ def _apply_paid_once(cur, conn, tenant_id, plan_id, payment_id, source, quote, p
                 "Payment was recorded. Subscription is not active yet. Retry."
             ) from None
         try:
-            from services.notifications.engine import notify_shop_registered
+            from services.notifications.engine import notify_payment_received, notify_plan_activated, notify_shop_registered
             notify_shop_registered(tenant_id)
+            notify_plan_activated(tenant_id)
+            cur.execute("SELECT amount_paise FROM platform_payments WHERE id=%s", (payment_row_id,))
+            paid_row = cur.fetchone() or {}
+            notify_payment_received(tenant_id, int(paid_row.get("amount_paise") or 0) / 100)
         except Exception:
-            logger.exception("Shop registration email failed for tenant %s", tenant_id)
+            logger.exception("Subscription email failed for tenant %s", tenant_id)
     _mark_subscription_applied(cur, payment_row_id)
     conn.commit()
 

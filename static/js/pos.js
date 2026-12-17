@@ -32,6 +32,7 @@
         grand: document.getElementById("posGrand"),
         discount: document.getElementById("posDiscount"),
         dayBtn: document.getElementById("posDayBtn"),
+        closeDay: document.getElementById("posCloseDay"),
         hint: document.getElementById("posHint"),
         complete: document.getElementById("posComplete"),
         splitBox: document.getElementById("posSplitBox"),
@@ -132,11 +133,13 @@
         if (dayOpen()) {
             els.dayBtn.textContent = "Day started";
             els.dayBtn.classList.add("is-open");
+            if (els.closeDay) els.closeDay.classList.add("is-open");
             els.hint.textContent = "";
             els.complete.disabled = cart.length === 0;
         } else {
             els.dayBtn.textContent = "Day not started — click to start";
             els.dayBtn.classList.remove("is-open");
+            if (els.closeDay) els.closeDay.classList.remove("is-open");
             els.hint.textContent = "Start the business day first.";
             els.complete.disabled = true;
         }
@@ -217,7 +220,7 @@
             '<div class="pos-thumb-wrap">' + thumbHtml(p, isService) + "</div>" +
             "<h3>" + escapeHtml(p.name || "Untitled") + "</h3>" +
             '<div class="pos-sku">' + meta + "</div>" +
-            '<div class="d-flex justify-content-between align-items-baseline">' +
+            '<div class="pos-meta">' +
             '<span class="pos-price">' + money(p.price) + "</span>" +
             '<span class="pos-pack">' + pack + "</span>" +
             "</div>" +

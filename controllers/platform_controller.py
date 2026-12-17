@@ -40,10 +40,18 @@ def logout():
 
 @platform_bp.route("/")
 def home():
+    try:
+        from services.notifications.engine import send_expiry_reminders
+
+        send_expiry_reminders()
+    except Exception:
+        logger.exception("Expiry reminders failed")
     return render_template(
         "platform/home.html",
         counts=tenant_model.counts(),
         subscriptions=subscription_model.overview_counts(),
+        collected=subscription_model.collected_cash(),
+        webhook_failures=subscription_model.recent_webhook_failures(),
     )
 
 
@@ -144,8 +152,9 @@ def shop_subscription(id):
     try:
         if action == "activate":
             subscription_model.activate(id, request.form.get("plan_id"), note="Marked paid by Super Admin")
-            from services.notifications.engine import notify_shop_registered
+            from services.notifications.engine import notify_plan_activated, notify_shop_registered
             notify_shop_registered(id, session.get("platform_user_id"))
+            notify_plan_activated(id, session.get("platform_user_id"))
             flash("Subscription activated.", "success")
         elif action == "extend":
             subscription_model.extend(id, note="Extended by Super Admin")

@@ -21,6 +21,28 @@ _MOVEMENT_FROM = """
       AND (p.name LIKE %s ESCAPE '\\\\' OR p.sku LIKE %s ESCAPE '\\\\' OR m.movement_type LIKE %s ESCAPE '\\\\')
 """
 
+_MOVEMENT_LABEL = """
+    CASE m.movement_type
+        WHEN 'opening' THEN 'Opening stock'
+        WHEN 'purchase' THEN 'Purchase'
+        WHEN 'purchase_edit' THEN 'Purchase edit'
+        WHEN 'purchase_delete' THEN 'Purchase delete'
+        WHEN 'sale' THEN 'Sale'
+        WHEN 'adjustment' THEN 'Adjustment'
+        WHEN 'refund' THEN 'Refund'
+        WHEN 'credit_note' THEN 'Credit note'
+        ELSE REPLACE(m.movement_type, '_', ' ')
+    END AS movement_label
+"""
+
+_LEDGER_QTY = """
+    (
+        SELECT IFNULL(SUM(sm.quantity), 0)
+        FROM stock_movements sm
+        WHERE sm.tenant_id = products.tenant_id AND sm.product_id = products.id
+    )
+"""
+
 
 def get_movements(search="", limit=50, offset=0):
     try:
@@ -41,7 +63,9 @@ def get_movements(search="", limit=50, offset=0):
         like = _movement_like(search)
         cur.execute(
             """
-            SELECT m.*, p.name AS product_name, p.sku
+            SELECT m.*, p.name AS product_name, p.sku, """
+            + _MOVEMENT_LABEL
+            + """
             """
             + _MOVEMENT_FROM
             + """
@@ -90,6 +114,9 @@ def _stock_select():
             cost_price,
             selling_price,
             status,
+            """
+        + _LEDGER_QTY
+        + """ AS ledger_qty,
             (IFNULL(stock_qty, 0) * IFNULL(cost_price, 0)) AS stock_value
         FROM products
         WHERE tenant_id=%s AND (name LIKE %s OR sku LIKE %s)

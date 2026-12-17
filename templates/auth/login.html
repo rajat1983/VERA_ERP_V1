@@ -24,6 +24,9 @@
   </div>
   <button class="btn btn-primary w-100" id="loginSubmit" type="submit">Sign in</button>
 </form>
+<p class="text-center mt-3 mb-0">
+  <a href="{{ url_for('auth.forgot_password') }}">Forgot password?</a>
+</p>
 <p class="text-muted small mt-3 mb-0">
   New shop? <a href="{{ url_for('auth.signup') }}">Open a shop</a>
   · Staff of an existing shop? <a href="{{ url_for('auth.register') }}">Request access</a>

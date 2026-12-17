@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Expenses — VERA ERP{% endblock %}
+{% block page_title %}Expenses{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Expenses</h1>
+    <p>Shop expenses paid from cash or bank. Tax is included in the tax summary.</p>
+  </div>
+  {% if can('create') %}
+  <a class="btn btn-primary" href="{{ url_for('expense.add_expense') }}">New expense</a>
+  {% endif %}
+</div>
+<div class="page-card">
+  <div class="table-responsive">
+    <table class="table vera-table mb-0">
+      <thead><tr><th>Number</th><th>Date</th><th>Paid from</th><th class="text-end">Tax</th><th class="text-end">Total</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td><a href="{{ url_for('expense.view_expense', expense_id=row.id) }}">{{ row.expense_no }}</a></td>
+          <td>{{ row.expense_date }}</td>
+          <td>{{ row.paid_from }}</td>
+          <td class="text-end">₹ {{ "%.2f"|format(row.gst_amount or 0) }}</td>
+          <td class="text-end">₹ {{ "%.2f"|format(row.total_amount or 0) }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5"><div class="empty-state">No expenses yet.</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+<p class="small text-muted mt-2">Page {{ page }} of {{ pages }} · {{ total }} expenses</p>
+{% endblock %}

@@ -1,0 +1,70 @@
+{% extends "auth/layout.html" %}
+{% block title %}Reset password · VERA ERP{% endblock %}
+{% block content %}
+<h1 class="h4 mb-1">Reset password</h1>
+<p class="text-muted mb-4">Send a link by email, or set a new password on this page.</p>
+
+<h2 class="h6">Send a reset link</h2>
+<form method="post" id="forgotForm" class="mb-4">
+  <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
+  <input type="hidden" name="intent" value="email">
+  <div class="mb-3">
+    <label class="form-label" for="shop_code">Shop code</label>
+    <input class="form-control" id="shop_code" name="shop_code" value="{{ form.shop_code }}" autocomplete="organization" required maxlength="16" placeholder="SHOP0001">
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="username">Username or email</label>
+    <input class="form-control" id="username" name="username" value="{{ form.username }}" autocomplete="username" required>
+  </div>
+  <button class="btn btn-outline-primary w-100" id="forgotSubmit" type="submit">Send reset link</button>
+</form>
+
+{% if allow_direct_reset %}
+<h2 class="h6">Set a new password now</h2>
+<p class="text-muted small">Use this while email delivery is unavailable. The shop code, username, and email must match the account.</p>
+<form method="post" id="directForm">
+  <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
+  <input type="hidden" name="intent" value="direct">
+  <div class="mb-3">
+    <label class="form-label" for="direct_shop_code">Shop code</label>
+    <input class="form-control" id="direct_shop_code" name="shop_code" value="{{ form.shop_code }}" autocomplete="organization" required maxlength="16" placeholder="SHOP0001">
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="direct_username">Username</label>
+    <input class="form-control" id="direct_username" name="username" value="{{ form.username }}" autocomplete="username" required>
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="email">Email</label>
+    <input class="form-control" id="email" name="email" type="email" value="{{ form.email }}" autocomplete="email" required>
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="password">New password</label>
+    <input class="form-control" id="password" name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+  </div>
+  <div class="mb-3">
+    <label class="form-label" for="confirm_password">Confirm password</label>
+    <input class="form-control" id="confirm_password" name="confirm_password" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+  </div>
+  <button class="btn btn-primary w-100" id="directSubmit" type="submit">Update password</button>
+</form>
+{% endif %}
+
+<p class="text-muted small mt-3 mb-0"><a href="{{ url_for('auth.login') }}">Back to sign in</a></p>
+<script>
+  (function () {
+    var emailForm = document.getElementById("forgotForm");
+    var emailSubmit = document.getElementById("forgotSubmit");
+    emailForm.addEventListener("submit", function () {
+      emailSubmit.disabled = true;
+      emailSubmit.textContent = "Sending…";
+    });
+    var directForm = document.getElementById("directForm");
+    if (!directForm) return;
+    var directSubmit = document.getElementById("directSubmit");
+    directForm.addEventListener("submit", function () {
+      directSubmit.disabled = true;
+      directSubmit.textContent = "Updating…";
+    });
+  })();
+</script>
+{% endblock %}

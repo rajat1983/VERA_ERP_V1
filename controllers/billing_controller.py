@@ -124,6 +124,8 @@ def webhook():
     body = request.get_data()
     signature = request.headers.get("X-Razorpay-Signature", "")
     if not razorpay_util.verify_webhook_signature(body, signature):
+        from utils.audit import write_audit
+        write_audit("FAIL", "billing", "webhook", None, "Invalid webhook signature")
         return jsonify({"error": "invalid signature"}), 400
     try:
         event = json.loads(body.decode("utf-8"))
@@ -151,5 +153,7 @@ def webhook():
             source="razorpay",
         )
     except ValueError as exc:
+        from utils.audit import write_audit
+        write_audit("FAIL", "billing", "webhook", tenant_id, str(exc))
         return jsonify({"error": str(exc)}), 400
     return jsonify({"ok": True})

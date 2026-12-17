@@ -48,6 +48,18 @@ def _staff_write_allowed(path):
     return False
 
 
+def _staff_money_blocked(path):
+    if path == "/payments" or path.startswith("/payments/"):
+        return True
+    if path.startswith("/reports/receivables") or path.startswith("/reports/payments"):
+        return True
+    if path.startswith("/customer/view/") and path.endswith("/statement"):
+        return True
+    if path == "/credit-notes" or path.startswith("/credit-notes/"):
+        return True
+    return False
+
+
 def _staff_form_blocked(path):
     if path.startswith("/sales/add") or re.fullmatch(r"/sales/\d+/edit", path):
         return False
@@ -63,6 +75,7 @@ def _staff_form_blocked(path):
         "/products/bulk-upload",
         "/services/add",
         "/services/",
+        "/expenses/add",
         "/purchases/add",
         "/purchases/edit",
         "/production/add",
@@ -91,6 +104,8 @@ def enforce_request():
         "auth.register",
         "auth.signup",
         "auth.activate",
+        "auth.forgot_password",
+        "auth.reset_password",
         "platform.login",
         "platform.logout",
         "billing.expired",
@@ -123,6 +138,9 @@ def enforce_request():
         return
 
     # staff
+    if _staff_money_blocked(path):
+        abort(403)
+
     if method in ("GET", "HEAD"):
         if _staff_form_blocked(path) and path != "/sales/add" and not re.fullmatch(r"/sales/\d+/edit", path):
             abort(403)

@@ -7,19 +7,17 @@
 <div class="page-header">
   <div>
     <h1>Admin utilities</h1>
-    <p>These actions affect <strong>this shop only</strong>. Other shops on the platform are not changed. They cannot be undone.</p>
+    <p>This clears sales, purchases, POS bills, and stock movements for <strong>this shop only</strong>. Products, customers, and vendors stay. Stock quantities are set to zero. It cannot be undone.</p>
   </div>
 </div>
 
 <div class="page-card" style="max-width:560px">
   <div class="card-body d-flex flex-wrap gap-2">
-    <form method="post" action="{{ url_for('admin.clear_transactions') }}" onsubmit="return confirm('Clear this shop sales, purchases, POS and stock movements? Other shops are not affected.')">
+    <form method="post" action="{{ url_for('admin.clear_transactions') }}">
       {{ csrf_input() }}
+      <label class="form-label" for="shop_code">Type shop code {{ shop_code }} to confirm</label>
+      <input id="shop_code" name="shop_code" class="form-control mb-2" autocomplete="off" required>
       <button type="submit" class="btn btn-warning">Clear this shop's transactions</button>
-    </form>
-    <form method="post" action="{{ url_for('admin.reset_database') }}" onsubmit="return confirm('Delete this shop products, customers, vendors and transactions? Other shops are not affected.')">
-      {{ csrf_input() }}
-      <button type="submit" class="btn btn-danger">Reset this shop's data</button>
     </form>
   </div>
 </div>

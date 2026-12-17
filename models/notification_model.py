@@ -210,16 +210,16 @@ def delete_log(log_id):
         conn.close()
 
 
-def needs_send(template_id, tenant_id):
+def needs_send(template_id, tenant_id, event_code="SHOP_REGISTERED"):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
         cur.execute(
             """
             SELECT status, attempts FROM notification_logs
-            WHERE event_code='SHOP_REGISTERED' AND template_id=%s AND tenant_id=%s
+            WHERE event_code=%s AND template_id=%s AND tenant_id=%s
             """,
-            (template_id, tenant_id),
+            (event_code, template_id, tenant_id),
         )
         row = cur.fetchone()
         if not row:

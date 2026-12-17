@@ -13,6 +13,9 @@
 <meta name="csrf-token" content="{{ get_csrf_token() }}">
 {% include "billing/_pay.html" %}
 <p class="mt-4 mb-0">
-  <a class="btn btn-outline-secondary" href="{{ url_for('auth.logout') }}">Sign out</a>
+  <form method="post" action="{{ url_for('auth.logout') }}" class="d-inline">
+    <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
+    <button type="submit" class="btn btn-outline-secondary">Sign out</button>
+  </form>
 </p>
 {% endblock %}

@@ -1,5 +1,5 @@
 from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, abort
-from models import vendor_model
+from models import report_model, vendor_model
 from utils.permissions import can
 from utils.product_validate import page_window, parse_page
 from utils.vendor_validate import validate_vendor_payload
@@ -243,10 +243,34 @@ def view_vendor(id):
     vendor = vendor_model.get_vendor_by_id(id)
     if not vendor:
         abort(404)
+    open_bills = report_model.open_bills_for_vendor(id)
+    outstanding = sum((row.get("due") or 0) for row in open_bills)
     return render_template(
         "vendor/view.html",
         vendor=vendor,
         created_display=_format_vendor_timestamp(vendor.get("created_at")),
         updated_display=_format_vendor_timestamp(vendor.get("updated_at")),
         can_edit=can("edit", "vendor"),
+        open_bills=open_bills,
+        outstanding=outstanding,
+    )
+
+
+@vendor_bp.route("/vendors/view/<int:id>/statement")
+def vendor_statement(id):
+    vendor = vendor_model.get_vendor_by_id(id)
+    if not vendor:
+        abort(404)
+    rows = report_model.open_bills_for_vendor(id)
+    outstanding = sum((row.get("due") or 0) for row in rows)
+    return render_template(
+        "parties/statement.html",
+        party_label="Vendor",
+        party_name=vendor.get("name") or "",
+        party_code=vendor.get("vendor_code") or "",
+        report_name="Payables aging",
+        doc_label="Purchase",
+        rows=rows,
+        outstanding=outstanding,
+        back_url=url_for("vendor.view_vendor", id=id),
     )

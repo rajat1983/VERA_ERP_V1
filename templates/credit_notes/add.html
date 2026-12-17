@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}New credit note — VERA ERP{% endblock %}
+{% block page_title %}Credit notes{% endblock %}
+{% block content %}
+<div class="page-header"><div><h1>New credit note</h1><p>Use the invoice number or the POS bill number. The amount cannot exceed what is still on that bill.</p></div></div>
+<form method="post" class="page-card card-body" id="creditForm">
+  <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
+  <input type="hidden" name="client_request_id" id="client_request_id">
+  <div class="row g-3">
+    <div class="col-md-3">
+      <label class="form-label" for="source_type">Document</label>
+      <select class="form-select" id="source_type" name="source_type">
+        <option value="sale">Sales invoice</option>
+        <option value="pos">POS bill</option>
+      </select>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="document_no">Number</label>
+      <input class="form-control" id="document_no" name="document_no" required>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="amount">Amount</label>
+      <input class="form-control" id="amount" name="amount" inputmode="decimal" required>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="credit_date">Date</label>
+      <input class="form-control" id="credit_date" name="credit_date" type="date" required>
+    </div>
+    <div class="col-md-8">
+      <label class="form-label" for="reason">Reason</label>
+      <input class="form-control" id="reason" name="reason" maxlength="255">
+    </div>
+    <div class="col-md-4 d-flex align-items-end">
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" id="goods_returned" name="goods_returned" value="1">
+        <label class="form-check-label" for="goods_returned">Goods returned</label>
+      </div>
+    </div>
+  </div>
+  <button class="btn btn-primary mt-3" type="submit">Save credit note</button>
+</form>
+<script>
+  (function () {
+    var field = document.getElementById("client_request_id");
+    if (field && !field.value && window.crypto && crypto.randomUUID) field.value = crypto.randomUUID();
+    var date = document.getElementById("credit_date");
+    if (date && !date.value) date.value = new Date().toISOString().slice(0, 10);
+  })();
+</script>
+{% endblock %}

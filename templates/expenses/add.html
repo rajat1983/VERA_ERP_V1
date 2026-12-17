@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}New expense — VERA ERP{% endblock %}
+{% block page_title %}Expenses{% endblock %}
+{% block content %}
+<div class="page-header"><div><h1>New expense</h1><p>Amount is before tax. The tax rate is applied on that amount.</p></div></div>
+<form method="post" class="page-card card-body">
+  <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
+  <div class="row g-3">
+    <div class="col-md-4">
+      <label class="form-label" for="expense_date">Date</label>
+      <input class="form-control" id="expense_date" name="expense_date" type="date" required>
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="paid_from">Paid from</label>
+      <select class="form-select" id="paid_from" name="paid_from" required>
+        <option value="Cash">Cash</option>
+        <option value="Bank">Bank</option>
+      </select>
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="notes">Notes</label>
+      <input class="form-control" id="notes" name="notes" maxlength="255">
+    </div>
+    <div class="col-md-6">
+      <label class="form-label" for="description">Description</label>
+      <input class="form-control" id="description" name="description" required maxlength="200">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="amount">Amount</label>
+      <input class="form-control" id="amount" name="amount" inputmode="decimal" required>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="tax_rate">Tax %</label>
+      <input class="form-control" id="tax_rate" name="tax_rate" inputmode="decimal" value="0">
+    </div>
+  </div>
+  <button class="btn btn-primary mt-3" type="submit">Save expense</button>
+</form>
+{% endblock %}

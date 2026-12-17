@@ -8,7 +8,7 @@ from werkzeug.exceptions import BadRequest
 
 from controllers import sales_controller as sc
 from db import get_db_connection
-from models import customer_model, pos_model, product_model, sales_model, tenant_model
+from models import customer_model, payment_model, pos_model, product_model, sales_model, tenant_model
 from utils.schema import ensure_sale_item_snapshots, ensure_schema
 from utils.test_db import assert_test_database
 
@@ -36,6 +36,7 @@ def _cleanup():
                 "pos_sale_items",
                 "pos_sales",
                 "pos_sessions",
+                "payments",
                 "sale_items",
                 "sales",
                 "stock_movements",
@@ -829,4 +830,50 @@ def test_sales_list_includes_pos_bills_and_isolates_tenants(shops):
         assert missing is None
     finally:
         ctx_b.pop()
+
+
+def test_same_sale_request_creates_one_invoice(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        cid = _customer("92" + stamp)
+        pid = product_model.add_product(_payload("IDEM%s" % stamp, stock_qty=4, selling_price=20, tax_rate=0))
+        kwargs = _sale_kwargs(cid, pid, request_id="sale-request-%s" % stamp)
+        first = sales_model.create_sale(**kwargs)
+        second = sales_model.create_sale(**kwargs)
+        assert first == second
+        assert _stock(pid) == Decimal("3")
+    finally:
+        ctx.pop()
+
+
+def test_payment_replay_and_reversal_use_decimal(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        cid = _customer("93" + stamp)
+        pid = product_model.add_product(_payload("PAY%s" % stamp, stock_qty=4, selling_price=20, tax_rate=0))
+        sale_id = sales_model.create_sale(**_sale_kwargs(cid, pid))
+        request_id = "pay-request-%s" % stamp
+        first = payment_model.add_payment(sale_id, "2026-04-02", "10.10", "Cash", "", "", request_id=request_id)
+        second = payment_model.add_payment(sale_id, "2026-04-02", "10.10", "Cash", "", "", request_id=request_id)
+        assert first == second
+        payment_model.reverse_customer_payment(first)
+        with pytest.raises(ValueError, match="already reversed"):
+            payment_model.reverse_customer_payment(first)
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute("SELECT paid_amount, payment_status FROM sales WHERE id=%s AND tenant_id=%s", (sale_id, tenant_a["id"]))
+        row = cur.fetchone()
+        cur.execute("SELECT amount FROM payments WHERE tenant_id=%s AND sale_id=%s ORDER BY id", (tenant_a["id"], sale_id))
+        amounts = [Decimal(str(item["amount"])) for item in cur.fetchall()]
+        cur.close()
+        conn.close()
+        assert Decimal(str(row["paid_amount"])) == Decimal("0.00")
+        assert row["payment_status"] == "Pending"
+        assert amounts == [Decimal("10.10"), Decimal("-10.10")]
+    finally:
+        ctx.pop()
 

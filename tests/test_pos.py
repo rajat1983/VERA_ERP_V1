@@ -34,6 +34,7 @@ def _cleanup():
         if ids:
             fmt = ",".join(["%s"] * len(ids))
             for table in (
+                "pos_refunds",
                 "pos_payments",
                 "pos_sale_items",
                 "pos_sales",
@@ -813,5 +814,48 @@ def test_cancel_restores_stock_once_and_keeps_the_payment(shops):
         assert float(sale["paid_amount"]) == 42
         assert [(row["payment_mode"], float(row["amount"])) for row in payments] == [("cash", 21.0), ("upi", 21.0)]
         assert len(audits) == 1
+    finally:
+        ctx.pop()
+
+
+def test_pos_refund_records_money_and_restores_stock_once(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("RFD%s" % stamp, stock_qty=5, selling_price=10, tax_rate=0))
+        _start(tenant_a)
+        result = _sale(tenant_a, [{"item_type": "product", "product_id": pid, "qty": 2}])
+        assert _stock(pid) == Decimal("3")
+        first = pos_model.refund_pos_sale(result["id"], "refund-pos-%s" % result["id"], _uid(tenant_a))
+        second = pos_model.refund_pos_sale(result["id"], "refund-pos-%s" % result["id"], _uid(tenant_a))
+        assert second["id"] == first["id"]
+        assert second["replayed"] is True
+        assert _stock(pid) == Decimal("5")
+        conn = _conn()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM pos_refunds WHERE tenant_id=%s AND pos_sale_id=%s",
+            (tenant_a["id"], result["id"]),
+        )
+        assert cur.fetchone()["c"] == 1
+        cur.close()
+        conn.close()
+    finally:
+        ctx.pop()
+
+
+def test_pos_day_close_records_cash_variance(shops):
+    tenant_a, _tenant_b = shops
+    stamp = str(int(time.time()))[-5:]
+    ctx = _ctx(tenant_a["id"])
+    try:
+        pid = product_model.add_product(_payload("DAY%s" % stamp, stock_qty=5, selling_price=10, tax_rate=0))
+        _start(tenant_a)
+        _sale(tenant_a, [{"item_type": "product", "product_id": pid, "qty": 1}])
+        closed = pos_model.close_session(_uid(tenant_a), "100", "110")
+        assert closed["expected_cash"] == Decimal("110.00")
+        assert closed["variance"] == Decimal("0.00")
+        assert pos_model.current_session(_uid(tenant_a)) is None
     finally:
         ctx.pop()

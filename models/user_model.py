@@ -638,6 +638,146 @@ def issue_setup_token(user_id):
         conn.close()
 
 
+def find_shop_user_for_reset(shop_code, identifier):
+    """Active shop user who can receive a reset mail. Returns None when no mail should be sent."""
+    from models.tenant_model import get_by_shop_code
+
+    identifier = (identifier or "").strip()
+    tenant = get_by_shop_code(shop_code)
+    if not tenant or (tenant.get("status") or "").lower() != "active" or not identifier:
+        return None
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT u.id, u.username, u.email, u.is_active, u.status
+            FROM users u
+            WHERE u.tenant_id=%s
+              AND (u.username=%s OR (u.email IS NOT NULL AND u.email=%s))
+            LIMIT 1
+            """,
+            (tenant["id"], identifier, identifier.lower()),
+        )
+        user = cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
+    if not user:
+        return None
+    if (user.get("status") or "active").lower() != "active":
+        return None
+    if user.get("is_active") in (0, "0", False):
+        return None
+    email = (user.get("email") or "").strip()
+    if not email:
+        return None
+    user["email"] = email
+    user["shop_code"] = tenant["shop_code"]
+    return user
+
+
+def set_password_for_shop_user(shop_code, username, email, password):
+    """Set a password when shop code, username, and email match one active user."""
+    from models.tenant_model import get_by_shop_code, validate_shop_password
+
+    mismatch = "Shop code, username, and email do not match an active account."
+    password = validate_shop_password(password)
+    username = (username or "").strip()
+    email = (email or "").strip().lower()
+    tenant = get_by_shop_code(shop_code)
+    if not tenant or (tenant.get("status") or "").lower() != "active" or not username or not email:
+        raise ValueError(mismatch)
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT id, status, is_active
+            FROM users
+            WHERE tenant_id=%s AND username=%s AND email=%s
+            LIMIT 1
+            """,
+            (tenant["id"], username, email),
+        )
+        user = cur.fetchone()
+        if not user:
+            raise ValueError(mismatch)
+        if (user.get("status") or "").lower() != "active" or user.get("is_active") in (0, "0", False):
+            raise ValueError(mismatch)
+        cur.execute(
+            """
+            UPDATE users
+            SET password_hash=%s, activation_token=NULL, activation_expires=NULL
+            WHERE id=%s AND tenant_id=%s AND status='active' AND is_active=1
+            """,
+            (generate_password_hash(password), user["id"], tenant["id"]),
+        )
+        if cur.rowcount == 0:
+            raise ValueError(mismatch)
+        conn.commit()
+        return user["id"]
+    except ValueError:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def reset_password_with_token(token, password):
+    """Set a new password for an active shop user. Does not reactivate a blocked account."""
+    from models.tenant_model import validate_shop_password
+
+    token = (token or "").strip()
+    password = validate_shop_password(password)
+    if not token:
+        raise ValueError("This reset link is invalid or has already been used.")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT id, activation_expires, status, is_active
+            FROM users
+            WHERE activation_token=%s
+            LIMIT 1
+            """,
+            (token,),
+        )
+        user = cur.fetchone()
+        if not user:
+            raise ValueError("This reset link is invalid or has already been used.")
+        expires = user.get("activation_expires")
+        if expires and expires < datetime.now():
+            raise ValueError("This reset link has expired. Request a new one from the sign-in page.")
+        if (user.get("status") or "").lower() != "active" or user.get("is_active") in (0, "0", False):
+            raise ValueError("This account cannot reset its password. Ask a shop admin.")
+        cur.execute(
+            """
+            UPDATE users
+            SET password_hash=%s, activation_token=NULL, activation_expires=NULL
+            WHERE id=%s AND activation_token=%s AND status='active' AND is_active=1
+            """,
+            (generate_password_hash(password), user["id"], token),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("This reset link is invalid or has already been used.")
+        conn.commit()
+    except ValueError:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
 def complete_password_setup(token, password):
     from models.tenant_model import validate_shop_password
 

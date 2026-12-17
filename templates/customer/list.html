@@ -83,6 +83,10 @@
 
             <th width="140">City</th>
 
+            {% if (session.get('role') or '')|lower != 'staff' %}
+            <th class="text-end">Outstanding</th>
+            {% endif %}
+
             <th width="110" class="text-center">Status</th>
 
             <th class="text-end table-actions">Action</th>
@@ -150,6 +154,10 @@
                 {{ c.city or "-" }}
 
             </td>
+
+            {% if (session.get('role') or '')|lower != 'staff' %}
+            <td class="text-end">₹ {{ "%.2f"|format(c.outstanding or 0) }}</td>
+            {% endif %}
 
             <!-- Status -->
 
@@ -326,6 +334,8 @@
 </div>
 <script>
 
+const showCustomerBalances = {{ 'true' if (session.get('role') or '')|lower != 'staff' else 'false' }};
+
 function searchCustomer() {
 
     const q = document.getElementById("customerSearch").value;
@@ -355,6 +365,8 @@ function searchCustomer() {
                 <td>${veraEscapeHtml(r.email ?? "-")}</td>
 
                 <td>${veraEscapeHtml(r.city ?? "-")}</td>
+
+                ${showCustomerBalances ? `<td class="text-end">₹ ${Number(r.outstanding || 0).toFixed(2)}</td>` : ""}
 
                 <td class="text-center">
 
@@ -412,7 +424,7 @@ function searchCustomer() {
 
             <tr>
 
-                <td colspan="8" class="text-center text-muted">
+                <td colspan="9" class="text-center text-muted">
 
                     No customers found.
 

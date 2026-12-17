@@ -1,5 +1,5 @@
 from flask import Blueprint, render_template, redirect, request, flash, url_for, jsonify, abort
-from models import customer_model
+from models import customer_model, report_model
 import math
 
 customer_bp = Blueprint("customer", __name__)
@@ -271,6 +271,12 @@ def delete(id):
 def auto_search():
     q = request.args.get("q", "")
     data = customer_model.search_customers(q)
+    for row in data:
+        if row.get("outstanding") is not None:
+            row["outstanding"] = float(row["outstanding"])
+        for key, value in list(row.items()):
+            if hasattr(value, "isoformat"):
+                row[key] = value.isoformat(sep=" ")
     return jsonify(data)
 # ==========================================
 # View Customer
@@ -284,7 +290,31 @@ def view(id):
     if not customer:
         abort(404)
 
+    open_invoices = report_model.open_invoices_for_customer(id)
+    outstanding = sum((row.get("due") or 0) for row in open_invoices)
     return render_template(
         "customer/view.html",
-        customer=customer
+        customer=customer,
+        open_invoices=open_invoices,
+        outstanding=outstanding,
+    )
+
+
+@customer_bp.route("/customer/view/<int:id>/statement")
+def statement(id):
+    customer = customer_model.get_customer_by_id(id)
+    if not customer:
+        abort(404)
+    rows = report_model.open_invoices_for_customer(id)
+    outstanding = sum((row.get("due") or 0) for row in rows)
+    return render_template(
+        "parties/statement.html",
+        party_label="Customer",
+        party_name=customer.get("name") or "",
+        party_code=customer.get("customer_code") or "",
+        report_name="Receivables aging",
+        doc_label="Invoice",
+        rows=rows,
+        outstanding=outstanding,
+        back_url=url_for("customer.view", id=id),
     )

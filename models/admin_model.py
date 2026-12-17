@@ -1,8 +1,12 @@
 from db import get_db_connection
+from utils.audit import write_audit_on_cursor
 from utils.tenant import tid
 
 
 _TX_TABLES = (
+    "expense_lines",
+    "expenses",
+    "credit_notes",
     "purchase_items",
     "purchases",
     "sale_items",
@@ -72,6 +76,7 @@ def clear_transaction_data():
         _delete_tenant_rows(cur, _TX_TABLES, tenant_id)
         if _has_table(cur, "products") and _has_column(cur, "products", "tenant_id"):
             cur.execute("UPDATE products SET stock_qty = 0 WHERE tenant_id=%s", (tenant_id,))
+        write_audit_on_cursor(cur, "DEACTIVATE", "admin", "transactions", None, "clear transactions")
         cur.execute("SET FOREIGN_KEY_CHECKS=1")
         conn.commit()
         return True

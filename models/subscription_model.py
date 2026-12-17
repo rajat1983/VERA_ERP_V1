@@ -62,6 +62,62 @@ def overview_counts():
         conn.close()
 
 
+def collected_cash():
+    """Captured subscription payments. Amount is rupees."""
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT COUNT(*) AS c FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME='platform_payments'
+            """
+        )
+        if not cur.fetchone()["c"]:
+            return {"amount": Decimal("0.00"), "count": 0}
+        cur.execute(
+            """
+            SELECT COUNT(*) AS c, IFNULL(SUM(amount_paise), 0) AS paise
+            FROM platform_payments
+            WHERE status='captured'
+            """
+        )
+        row = cur.fetchone() or {}
+        rupees = (Decimal(str(row.get("paise") or 0)) / Decimal("100")).quantize(Decimal("0.01"))
+        return {"amount": rupees, "count": int(row.get("c") or 0)}
+    finally:
+        cur.close()
+        conn.close()
+
+
+def recent_webhook_failures(limit=5):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT COUNT(*) AS c FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME='audit_log'
+            """
+        )
+        if not cur.fetchone()["c"]:
+            return []
+        cur.execute(
+            """
+            SELECT created_at, detail
+            FROM audit_log
+            WHERE module='billing' AND action='FAIL' AND entity='webhook'
+            ORDER BY id DESC
+            LIMIT %s
+            """,
+            (int(limit),),
+        )
+        return cur.fetchall() or []
+    finally:
+        cur.close()
+        conn.close()
+
+
 def list_plans(public_only=False, include_inactive=False):
     conn = get_db_connection()
     cur = conn.cursor()

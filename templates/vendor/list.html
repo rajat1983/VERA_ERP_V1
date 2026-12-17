@@ -76,6 +76,8 @@
 
             <th width="140">City</th>
 
+            <th class="text-end">Outstanding</th>
+
             <th width="110" class="text-center">Status</th>
 
             <th class="text-center text-nowrap" style="width: 1%; min-width: 132px;">Action</th>
@@ -119,6 +121,8 @@
             <!-- City -->
 
             <td>                {{ v.city or "-" }}            </td>
+
+            <td class="text-end">₹ {{ "%.2f"|format(v.outstanding or 0) }}</td>
 
             <!-- Status -->
 

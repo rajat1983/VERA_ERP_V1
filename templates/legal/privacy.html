@@ -2,12 +2,13 @@
 {% block title %}Privacy policy — VERA ERP{% endblock %}
 {% block heading %}Privacy policy{% endblock %}
 {% block content %}
-<p>{{ platform_name }} stores shop master data, invoices, and user accounts so you can run your business.</p>
+<p>{{ platform_name }} stores the shop records you enter so the shop can sell, buy, and count stock.</p>
 <ul>
-  <li>Shop data is isolated by tenant. Super Admin sees shop metadata and billing, not shop invoice lines.</li>
-  <li>We use your email to send account, billing, and expiry messages.</li>
-  <li>Payment card data is handled by Razorpay, not stored in VERA.</li>
-  <li>You may request export or deletion of a shop after any statutory retention period.</li>
+  <li>Invoices, customers, vendors, products, and stock stay with that shop. Super Admin sees the shop name, shop code, plan, and subscription payments. Super Admin does not open the shop’s invoice lines from the platform home.</li>
+  <li>Passwords are stored as hashes. Reset links and setup links are single-use.</li>
+  <li>We email the shop admin for account setup, plan activation, a reminder seven days before the plan ends, and a captured subscription payment. Failed sends stay in the Super Admin email log.</li>
+  <li>Subscription card payments are handled by Razorpay. VERA stores the payment id and amount, not the card number.</li>
+  <li>You may ask for an export or deletion of a shop after any period the law requires us to keep bills.</li>
 </ul>
 <p>Contact: <a href="mailto:{{ support_email }}">{{ support_email }}</a>.</p>
 {% endblock %}

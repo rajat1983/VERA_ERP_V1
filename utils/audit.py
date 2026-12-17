@@ -41,6 +41,48 @@ def clear_failures():
     _FAILS.pop(_fail_key(), None)
 
 
+_SIGNUPS = {}
+SIGNUP_LIMIT = 3
+SIGNUP_WINDOW = 15 * 60
+
+
+def signup_blocked():
+    ip = (request.remote_addr or "unknown").strip()
+    now = time.time()
+    recent = [stamp for stamp in _SIGNUPS.get(ip, []) if now - stamp < SIGNUP_WINDOW]
+    _SIGNUPS[ip] = recent
+    return len(recent) >= SIGNUP_LIMIT
+
+
+_RESETS = {}
+RESET_LIMIT = 5
+RESET_WINDOW = 15 * 60
+
+
+def reset_request_blocked():
+    ip = (request.remote_addr or "unknown").strip()
+    now = time.time()
+    recent = [stamp for stamp in _RESETS.get(ip, []) if now - stamp < RESET_WINDOW]
+    _RESETS[ip] = recent
+    return len(recent) >= RESET_LIMIT
+
+
+def record_reset_request():
+    ip = (request.remote_addr or "unknown").strip()
+    now = time.time()
+    recent = [stamp for stamp in _RESETS.get(ip, []) if now - stamp < RESET_WINDOW]
+    recent.append(now)
+    _RESETS[ip] = recent
+
+
+def record_signup():
+    ip = (request.remote_addr or "unknown").strip()
+    now = time.time()
+    recent = [stamp for stamp in _SIGNUPS.get(ip, []) if now - stamp < SIGNUP_WINDOW]
+    recent.append(now)
+    _SIGNUPS[ip] = recent
+
+
 def _audit_values(action, module, entity, entity_id, detail):
     tenant_id = None
     actor_type = "shop"

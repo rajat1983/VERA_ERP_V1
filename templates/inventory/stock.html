@@ -26,19 +26,20 @@
 <div class="page-card">
   <div class="table-responsive">
     <table class="table vera-table table-hover align-middle mb-0">
-      <thead><tr><th>SKU</th><th>Name</th><th class="text-end">Qty</th><th class="text-end">Reorder</th><th class="text-end">Value</th><th>Status</th></tr></thead>
+      <thead><tr><th>SKU</th><th>Name</th><th class="text-end">On hand</th><th class="text-end">Ledger</th><th class="text-end">Reorder</th><th class="text-end">Value</th><th>Status</th></tr></thead>
       <tbody>
         {% for r in rows %}
         <tr>
           <td>{{ r.sku }}</td>
           <td><a href="{{ url_for('product.view_product', id=r.id, next=request.full_path) }}">{{ r.name }}</a></td>
           <td class="text-end">{{ r.stock_qty }}</td>
+          <td class="text-end">{{ r.ledger_qty }}{% if (r.ledger_qty|float) != (r.stock_qty|float) %} <span class="badge text-bg-warning">Differs</span>{% endif %}</td>
           <td class="text-end">{{ r.threshold }}</td>
           <td class="text-end">₹ {{ "{:,.2f}".format(r.stock_value or 0) }}</td>
           <td>{% if (r.stock_qty or 0) <= 0 %}<span class="badge text-bg-danger">Out</span>{% elif (r.stock_qty or 0) <= (r.threshold or 0) %}<span class="badge text-bg-warning">Low</span>{% else %}<span class="badge text-bg-success">OK</span>{% endif %}</td>
         </tr>
         {% else %}
-        <tr><td colspan="6"><div class="empty-state">{% if q %}No products match your search.{% else %}No products.{% endif %}</div></td></tr>
+        <tr><td colspan="7"><div class="empty-state">{% if q %}No products match your search.{% else %}No products.{% endif %}</div></td></tr>
         {% endfor %}
       </tbody>
     </table>

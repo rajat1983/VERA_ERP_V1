@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import post_button %}
+{% from "_macros.html" import csrf_input, post_button %}
 {% block title %}Sales — VERA ERP{% endblock %}
 {% block page_title %}Sales{% endblock %}
 {% block content %}
@@ -130,6 +130,13 @@
             <a href="{{ url_for('sales.pos_sale_view', pos_id=s.id) }}" class="btn btn-sm btn-outline-secondary" title="View"><i class="bi bi-eye"></i></a>
             {% if s.sale_status != "Cancelled" and can('delete') %}
             {{ post_button(url_for('sales.cancel_pos_sale', pos_id=s.id), 'Cancel this POS bill and restore stock?', 'Cancel', 'btn btn-sm btn-outline-danger', icon='bi-x-circle') }}
+            {% endif %}
+            {% if can('delete') %}
+            <form method="post" action="{{ url_for('sales.refund_pos_sale', pos_id=s.id) }}" class="d-inline">
+              {{ csrf_input() }}
+              <input type="hidden" name="client_request_id" value="refund-pos-{{ s.id }}">
+              <button type="submit" class="btn btn-sm btn-outline-warning" title="Refund">Refund</button>
+            </form>
             {% endif %}
             {% else %}
             <a href="/sales/view/{{ s.id }}" class="btn btn-sm btn-outline-secondary" title="View"><i class="bi bi-eye"></i></a>

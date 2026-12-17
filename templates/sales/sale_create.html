@@ -15,6 +15,15 @@
 
 <form method="POST" id="saleForm">
   <input type="hidden" name="csrf_token" value="{{ get_csrf_token() }}">
+  <input type="hidden" name="client_request_id" id="client_request_id" value="{{ form.client_request_id }}">
+  <script>
+    (function () {
+      var field = document.getElementById("client_request_id");
+      if (!field || field.value) return;
+      var id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ("sale-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12));
+      field.value = id;
+    })();
+  </script>
 
   <div class="page-card page-card-open mb-3">
     <div class="page-card-title">Header</div>

@@ -1,5 +1,16 @@
 from db import get_db_connection
+from models.report_model import open_receivable_sql, sale_due_expr
 from utils.tenant import tid
+
+
+def _outstanding_join():
+    return (
+        "LEFT JOIN (SELECT s.customer_id, SUM("
+        + sale_due_expr("s")
+        + ") AS outstanding FROM sales s WHERE s.tenant_id=%s AND "
+        + open_receivable_sql("s")
+        + " GROUP BY s.customer_id) open_docs ON open_docs.customer_id = c.id"
+    )
 
 
 def get_customers():
@@ -25,14 +36,18 @@ def get_all_customers(search, limit, offset):
     like = f"%{search}%"
     cur.execute(
         """
-        SELECT id, customer_code, name, phone, email, city, status, created_at
-        FROM customers
-        WHERE tenant_id=%s
-          AND (name LIKE %s OR email LIKE %s OR phone LIKE %s OR customer_code LIKE %s)
-        ORDER BY id DESC
+        SELECT c.id, c.customer_code, c.name, c.phone, c.email, c.city, c.status,
+               IFNULL(open_docs.outstanding, 0) AS outstanding
+        FROM customers c
+        """
+        + _outstanding_join()
+        + """
+        WHERE c.tenant_id=%s
+          AND (c.name LIKE %s OR c.email LIKE %s OR c.phone LIKE %s OR c.customer_code LIKE %s)
+        ORDER BY c.id DESC
         LIMIT %s OFFSET %s
         """,
-        (tid(), like, like, like, like, limit, offset),
+        (tid(), tid(), like, like, like, like, limit, offset),
     )
     data = cur.fetchall()
     cur.close()
@@ -214,10 +229,14 @@ def search_customers(q):
     like = f"%{q}%"
     cur.execute(
         """
-        SELECT * FROM customers
-        WHERE tenant_id=%s AND (name LIKE %s OR email LIKE %s OR phone LIKE %s)
+        SELECT c.*, IFNULL(open_docs.outstanding, 0) AS outstanding
+        FROM customers c
+        """
+        + _outstanding_join()
+        + """
+        WHERE c.tenant_id=%s AND (c.name LIKE %s OR c.email LIKE %s OR c.phone LIKE %s)
         """,
-        (tid(), like, like, like),
+        (tid(), tid(), like, like, like),
     )
     rows = cur.fetchall()
     cur.close()

@@ -36,6 +36,8 @@
           <th>Invoice</th>
           <th>Date</th>
           <th class="text-end">Total</th>
+          <th class="text-end">Paid</th>
+          <th class="text-end">Due</th>
           <th>Status</th>
           <th class="text-end table-actions">Action</th>
         </tr>
@@ -47,6 +49,8 @@
           <td>{{ p.vendor_invoice_no }}</td>
           <td>{{ p.purchase_date }}</td>
           <td class="text-end">₹ {{ "%.2f"|format(p.total_amount) }}</td>
+          <td class="text-end">₹ {{ "%.2f"|format(p.paid_amount or 0) }}</td>
+          <td class="text-end">₹ {{ "%.2f"|format(p.due or 0) }}</td>
           <td>
             {% if p.status|lower == 'confirmed' %}
               <span class="badge text-bg-success">Confirmed</span>
@@ -70,7 +74,7 @@
         </tr>
         {% else %}
         <tr>
-          <td colspan="6">
+          <td colspan="8">
             <div class="empty-state">
               <div>No purchases found.</div>
               {% if can('create', 'purchase') %}

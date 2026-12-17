@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 import re
 from utils.audit import write_audit
+from utils.idempotency import parse_request_id
 from utils.invoice_pdf import build_invoice_pdf
 from utils.expiry import parse_date
 from utils.product_validate import page_window, parse_page
@@ -176,6 +177,7 @@ def _empty_sale_form(today):
         "sale_date": today,
         "discount": "0",
         "remarks": "",
+        "client_request_id": "",
         "items": [{"product_id": "", "qty": "1", "price": "0.00"}],
     }
 
@@ -209,6 +211,7 @@ def _posted_sale_form(today):
         "customer_id": customer_id,
         "customer_search": customer_search,
         "sale_date": request.form.get("sale_date") or today,
+        "client_request_id": request.form.get("client_request_id") or "",
         "discount": request.form.get("discount") if request.form.get("discount") is not None else "0",
         "remarks": request.form.get("remarks") or "",
         "items": items,
@@ -274,6 +277,7 @@ def add_sale():
                 form["discount"],
                 items,
                 session.get("user_id"),
+                request_id=parse_request_id(form.get("client_request_id"), required=True),
             )
             flash("Sale created successfully", "success")
             return redirect(url_for("sales.list_sales"))
@@ -385,6 +389,29 @@ def cancel_pos_sale(pos_id):
         flash(str(ex), "warning")
     except Exception:
         flash("Could not cancel this POS bill.", "danger")
+    return redirect(url_for("sales.list_sales"))
+
+
+@sales_bp.route("/sales/pos/<int:pos_id>/refund", methods=["POST"])
+def refund_pos_sale(pos_id):
+    from utils.permissions import can
+
+    if not can("delete"):
+        abort(403)
+    try:
+        result = pos_model.refund_pos_sale(
+            pos_id,
+            request.form.get("client_request_id") or ("refund-pos-%s" % pos_id),
+            session.get("user_id"),
+        )
+        if result.get("replayed"):
+            flash("This POS refund was already recorded.", "warning")
+        else:
+            flash("POS refund recorded and stock restored.", "warning")
+    except ValueError as ex:
+        flash(str(ex), "warning")
+    except Exception:
+        flash("Could not refund this POS bill.", "danger")
     return redirect(url_for("sales.list_sales"))
 
 # @sales_bp.route("/sales/delete/<int:sale_id>")

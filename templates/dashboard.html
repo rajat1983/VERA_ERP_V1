@@ -293,6 +293,7 @@
         </div>
       </div>
       <div class="row g-3">
+        {% if (session.get('role') or '')|lower != 'staff' %}
         <div class="col-md-6">
           <div class="card dash-card h-100">
             <div class="card-header dash-card-header">
@@ -342,6 +343,7 @@
             </div>
           </div>
         </div>
+        {% endif %}
         <div class="col-md-6">
           <div class="card dash-card h-100">
             <div class="card-header dash-card-header">
@@ -511,6 +513,7 @@
           {% endif %}
         </div>
       </div>
+      {% if (session.get('role') or '')|lower != 'staff' %}
       <div class="card dash-card mb-3">
         <div class="card-header dash-card-header">
           <h2>Recent payments</h2>
@@ -560,6 +563,7 @@
           </table>
         </div>
       </div>
+      {% endif %}
       <div class="card dash-card">
         <div class="card-header dash-card-header"><h2>Highlights</h2></div>
         <div class="card-body">

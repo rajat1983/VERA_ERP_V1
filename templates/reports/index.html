@@ -6,7 +6,7 @@
 <div class="page-header">
   <div>
     <h1>Reports</h1>
-    <p>Date range applies to sales, purchases, and payments. Use one year or less. Stock reports use current quantities.</p>
+    <p>Date range applies to sales, purchases, payments, expenses, and credit notes. Use one year or less. Stock reports use current quantities.</p>
   </div>
 </div>
 
@@ -33,8 +33,11 @@
   <div class="list-group list-group-flush">
     <a class="list-group-item list-group-item-action" href="{{ url_for('report.sales', from_date=from_date, to_date=to_date) }}">Sales</a>
     <a class="list-group-item list-group-item-action" href="{{ url_for('report.purchases', from_date=from_date, to_date=to_date) }}">Purchases</a>
+    <a class="list-group-item list-group-item-action" href="{{ url_for('report.tax', from_date=from_date, to_date=to_date) }}">Tax summary</a>
+    {% if (session.get('role') or '')|lower != 'staff' %}
     <a class="list-group-item list-group-item-action" href="{{ url_for('report.payments', from_date=from_date, to_date=to_date) }}">Customer payments</a>
     <a class="list-group-item list-group-item-action" href="{{ url_for('report.receivables') }}">Receivables aging</a>
+    {% endif %}
     <a class="list-group-item list-group-item-action" href="{{ url_for('report.payables') }}">Payables aging</a>
     <a class="list-group-item list-group-item-action" href="{{ url_for('report.stock') }}">Stock on hand</a>
     <a class="list-group-item list-group-item-action" href="{{ url_for('report.low_stock') }}">Low stock</a>

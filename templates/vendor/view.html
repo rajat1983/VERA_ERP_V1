@@ -84,6 +84,34 @@
 
     <hr>
 
+    <div class="d-flex justify-content-between align-items-baseline mb-2">
+      <h2 class="h6 text-primary mb-0"><i class="bi bi-receipt"></i> Open bills</h2>
+      <strong>₹ {{ "%.2f"|format(outstanding or 0) }}</strong>
+    </div>
+    <p class="text-muted small">Same due amounts as Payables aging.</p>
+    <div class="table-responsive mb-3">
+      <table class="table vera-table mb-0">
+        <thead><tr><th>Purchase</th><th>Date</th><th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Due</th><th>Bucket</th></tr></thead>
+        <tbody>
+          {% for row in open_bills %}
+          <tr>
+            <td>{{ row.purchase_no }}</td>
+            <td>{{ row.purchase_date }}</td>
+            <td class="text-end">₹ {{ "%.2f"|format(row.total_amount or 0) }}</td>
+            <td class="text-end">₹ {{ "%.2f"|format(row.paid_amount or 0) }}</td>
+            <td class="text-end">₹ {{ "%.2f"|format(row.due or 0) }}</td>
+            <td>{{ row.bucket }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6"><div class="empty-state">No open bills.</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="no-print mb-0"><a href="{{ url_for('vendor.vendor_statement', id=vendor.id) }}">Print statement</a></p>
+
+    <hr>
+
     <h2 class="h6 text-primary mb-3"><i class="bi bi-clock-history"></i> Audit</h2>
     <div class="row g-3">
       <div class="col-sm-6">

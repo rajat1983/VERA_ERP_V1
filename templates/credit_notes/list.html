@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Credit notes — VERA ERP{% endblock %}
+{% block page_title %}Credit notes{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Credit notes</h1>
+    <p>A credit note reduces what the customer still owes. Stock moves back only when goods are returned.</p>
+  </div>
+  {% if can('create') %}
+  <a class="btn btn-primary" href="{{ url_for('credit_note.add_credit_note') }}">New credit note</a>
+  {% endif %}
+</div>
+<div class="page-card">
+  <div class="table-responsive">
+    <table class="table vera-table mb-0">
+      <thead><tr><th>Number</th><th>Date</th><th>Source</th><th class="text-end">Amount</th><th>Goods</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.credit_no }}</td>
+          <td>{{ row.credit_date }}</td>
+          <td>{{ row.source_type }} {{ row.source_id }}</td>
+          <td class="text-end">₹ {{ "%.2f"|format(row.amount or 0) }}</td>
+          <td>{% if row.stock_restored %}Stock restored{% elif row.goods_returned %}Already restored{% else %}Not returned{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5"><div class="empty-state">No credit notes yet.</div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

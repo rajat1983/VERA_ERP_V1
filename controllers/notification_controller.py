@@ -31,6 +31,7 @@ _SAMPLE = {
     "plan_start_date": "2026-12-01",
     "plan_end_date": "2027-12-01",
     "super_admin_name": "Super Admin",
+    "payment_amount": "₹ 900.00",
 }
 
 

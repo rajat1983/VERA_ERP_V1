@@ -747,9 +747,177 @@ def cancel_pos_sale(pos_id):
         if cur.rowcount == 0:
             raise ValueError("Unable to cancel POS bill.")
         # Payment rows stay on the bill. Cancellation restores stock and marks the
-        # bill cancelled. It does not create a refund.
+        # bill cancelled. Refunds are a separate document.
         write_audit_on_cursor(cur, "CANCEL", "pos", "sale", pos_id, "cancelled")
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _find_refund(cur, pos_id=None, request_id=None):
+    if request_id:
+        cur.execute(
+            """
+            SELECT id, pos_sale_id, amount FROM pos_refunds
+            WHERE tenant_id=%s AND client_request_id=%s LIMIT 1
+            """,
+            (tid(), request_id),
+        )
+        row = cur.fetchone()
+        if row:
+            return row
+    if pos_id:
+        cur.execute(
+            """
+            SELECT id, pos_sale_id, amount FROM pos_refunds
+            WHERE tenant_id=%s AND pos_sale_id=%s LIMIT 1
+            """,
+            (tid(), pos_id),
+        )
+        return cur.fetchone()
+    return None
+
+
+def refund_pos_sale(pos_id, request_id, user_id=None):
+    """Restore stock when needed and record the money leaving the shop."""
+    from utils.idempotency import parse_request_id
+
+    request_id = parse_request_id(request_id, required=True)
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        existing = _find_refund(cur, pos_id, request_id)
+        if existing:
+            return {"id": existing["id"], "amount": existing["amount"], "replayed": True}
+        cur.execute(
+            """
+            SELECT id, sale_status, paid_amount, total_amount
+            FROM pos_sales WHERE id=%s AND tenant_id=%s FOR UPDATE
+            """,
+            (pos_id, tid()),
+        )
+        sale = cur.fetchone()
+        if not sale:
+            raise ValueError("POS bill not found.")
+        status = sale.get("sale_status") or "Confirmed"
+        if status != "Cancelled":
+            cur.execute(
+                """
+                SELECT product_id, qty, item_type FROM pos_sale_items
+                WHERE pos_sale_id=%s AND tenant_id=%s
+                """,
+                (pos_id, tid()),
+            )
+            for item in cur.fetchall() or []:
+                if (item.get("item_type") or "product") != "product" or not item.get("product_id"):
+                    continue
+                cur.execute(
+                    """
+                    UPDATE products SET stock_qty = stock_qty + %s
+                    WHERE id=%s AND tenant_id=%s
+                    """,
+                    (item["qty"], item["product_id"], tid()),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO stock_movements
+                    (tenant_id, product_id, movement_type, quantity, reference_id, reference_type)
+                    VALUES (%s, %s, 'sale', %s, %s, 'pos')
+                    """,
+                    (tid(), item["product_id"], item["qty"], pos_id),
+                )
+            cur.execute(
+                """
+                UPDATE pos_sales SET sale_status='Cancelled'
+                WHERE id=%s AND tenant_id=%s
+                """,
+                (pos_id, tid()),
+            )
+        amount = sale.get("paid_amount")
+        if amount is None:
+            amount = sale.get("total_amount") or 0
+        cur.execute(
+            """
+            INSERT INTO pos_refunds (tenant_id, pos_sale_id, amount, client_request_id, created_by)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (tid(), pos_id, amount, request_id, user_id),
+        )
+        refund_id = cur.lastrowid
+        write_audit_on_cursor(cur, "REFUND", "pos", "sale", pos_id, "refund %s" % refund_id)
+        conn.commit()
+        return {"id": refund_id, "amount": amount, "replayed": False}
+    except IntegrityError as exc:
+        conn.rollback()
+        if exc.args and exc.args[0] == 1062:
+            existing = _find_refund(cur, pos_id, request_id)
+            if existing:
+                return {"id": existing["id"], "amount": existing["amount"], "replayed": True}
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def close_session(user_id, opening_float, counted_cash):
+    from utils.product_validate import parse_money
+
+    opening = parse_money(opening_float, "Opening float", default=Decimal("0"))
+    counted = parse_money(counted_cash, "Counted cash")
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT id FROM pos_sessions
+            WHERE user_id=%s AND tenant_id=%s AND status='open'
+            ORDER BY id DESC LIMIT 1 FOR UPDATE
+            """,
+            (user_id, tid()),
+        )
+        session_row = cur.fetchone()
+        if not session_row:
+            raise ValueError("Start the business day first.")
+        cur.execute(
+            """
+            SELECT IFNULL(SUM(pp.amount), 0) AS cash_in
+            FROM pos_payments pp
+            INNER JOIN pos_sales ps ON ps.id = pp.pos_sale_id AND ps.tenant_id = pp.tenant_id
+            WHERE ps.session_id=%s AND ps.tenant_id=%s
+              AND LOWER(pp.payment_mode)='cash'
+              AND IFNULL(ps.sale_status, 'Confirmed') <> 'Cancelled'
+            """,
+            (session_row["id"], tid()),
+        )
+        cash_in = Decimal(str(cur.fetchone()["cash_in"] or 0))
+        expected = (opening + cash_in).quantize(Decimal("0.01"))
+        variance = (counted - expected).quantize(Decimal("0.01"))
+        cur.execute(
+            """
+            UPDATE pos_sessions
+            SET status='closed', ended_at=%s, opening_float=%s, counted_cash=%s,
+                expected_cash=%s, variance_amount=%s
+            WHERE id=%s AND tenant_id=%s
+            """,
+            (datetime.now(), opening, counted, expected, variance, session_row["id"], tid()),
+        )
+        write_audit_on_cursor(
+            cur, "UPDATE", "pos", "session", session_row["id"], "day close variance %s" % variance
+        )
+        conn.commit()
+        return {
+            "id": session_row["id"],
+            "expected_cash": expected,
+            "counted_cash": counted,
+            "variance": variance,
+        }
     except Exception:
         conn.rollback()
         raise

@@ -2,11 +2,14 @@ import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+from pymysql.err import IntegrityError
+
 from db import get_db_connection
 from utils.dashboard_finance import unit_cost_on_invoice_edit
 from utils.expiry import parse_date
 from utils.ownership import require_customer, require_product
 from utils.product_validate import INT_MAX, QTY, QTY_MAX, parse_decimal, parse_money
+from utils.idempotency import parse_request_id
 from utils.tenant import tid
 from utils.totals import calculate_document_totals
 
@@ -266,16 +269,33 @@ def get_all_sales(search, limit, offset, from_date=None, to_date=None, created_b
         cur.close()
         conn.close()
 
-def create_sale(customer_id, sale_date, remarks, discount, items, created_by=None):
+def _find_sale_request(cur, request_id):
+    cur.execute(
+        """
+        SELECT id FROM sales
+        WHERE tenant_id=%s AND client_request_id=%s
+        LIMIT 1
+        """,
+        (tid(), request_id),
+    )
+    return cur.fetchone()
+
+
+def create_sale(customer_id, sale_date, remarks, discount, items, created_by=None, request_id=None):
     customer_id = _parse_positive_id(customer_id, "Customer")
     sale_date = _parse_sale_date(sale_date)
     lines = _normalize_sale_items(items)
+    request_id = parse_request_id(request_id, required=False)
 
     conn = get_db_connection()
     cur = conn.cursor()
     lock_name = None
 
     try:
+        if request_id:
+            existing = _find_sale_request(cur, request_id)
+            if existing:
+                return existing["id"]
         require_customer(cur, customer_id, for_update=True, require_active=True)
 
         for item in lines:
@@ -318,9 +338,10 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
                 total_amount,
                 sale_status,
                 payment_status,
-                created_by
+                created_by,
+                client_request_id
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'Confirmed', 'Pending', %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'Confirmed', 'Pending', %s, %s)
             """,
             (
                 tid(),
@@ -333,6 +354,7 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
                 totals["gst_amount"],
                 totals["grand_total"],
                 created_by,
+                request_id,
             ),
         )
 
@@ -409,6 +431,14 @@ def create_sale(customer_id, sale_date, remarks, discount, items, created_by=Non
         conn.commit()
         return sale_id
 
+    except IntegrityError as exc:
+        conn.rollback()
+        text = str(exc).lower()
+        if request_id and exc.args and exc.args[0] == 1062 and "client_request" in text:
+            existing = _find_sale_request(cur, request_id)
+            if existing:
+                return existing["id"]
+        raise
     except Exception:
         conn.rollback()
         raise

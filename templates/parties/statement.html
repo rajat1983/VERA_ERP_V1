@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}{{ party_label }} statement — VERA ERP{% endblock %}
+{% block page_title %}{{ party_label }} statement{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>{{ party_name }}</h1>
+    <p>{{ party_code }} · Open balance from {{ report_name }}</p>
+  </div>
+  <div class="d-flex gap-2 no-print">
+    <button type="button" class="btn btn-primary" onclick="window.print()">Print</button>
+    <a class="btn btn-outline-secondary" href="{{ back_url }}">Back</a>
+  </div>
+</div>
+<div class="page-card">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-baseline mb-3">
+      <h2 class="h6 mb-0">Open documents</h2>
+      <strong>₹ {{ "%.2f"|format(outstanding or 0) }}</strong>
+    </div>
+    <div class="table-responsive">
+      <table class="table vera-table mb-0">
+        <thead>
+          <tr>
+            <th>{{ doc_label }}</th>
+            <th>Date</th>
+            <th class="text-end">Total</th>
+            <th class="text-end">Paid</th>
+            <th class="text-end">Due</th>
+            <th class="text-end">Days</th>
+            <th>Bucket</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          <tr>
+            <td>{{ row.invoice_no or row.purchase_no }}</td>
+            <td>{{ row.sale_date or row.purchase_date }}</td>
+            <td class="text-end">₹ {{ "%.2f"|format(row.total_amount or 0) }}</td>
+            <td class="text-end">₹ {{ "%.2f"|format(row.paid_amount or 0) }}</td>
+            <td class="text-end">₹ {{ "%.2f"|format(row.due or 0) }}</td>
+            <td class="text-end">{{ row.days_overdue }}</td>
+            <td>{{ row.bucket }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="7"><div class="empty-state">No open balance.</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
